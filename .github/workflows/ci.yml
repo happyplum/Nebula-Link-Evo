@@ -58,9 +58,9 @@ jobs:
         run: >-
           pnpm exec prettier --check
           "COMMERCIAL-LICENSE.md"
-          "CONTRIBUTING.md"
-          "SECURITY.md"
-          "CODE_OF_CONDUCT.md"
+          "docs/community/CONTRIBUTING.md"
+          "docs/community/SECURITY.md"
+          "docs/community/CODE_OF_CONDUCT.md"
           ".github/**/*.md"
           ".github/**/*.yml"
 

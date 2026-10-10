@@ -7,7 +7,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        感谢反馈。安全漏洞请按 SECURITY.md 私密报告，不要填写此表单。
+        感谢反馈。安全漏洞请按 docs/community/SECURITY.md 私密报告，不要填写此表单。
   - type: textarea
     id: summary
     attributes:

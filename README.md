@@ -108,14 +108,14 @@ pnpm dev
 # 同时启动 debug-ui (5173)、proxy-adapter (3000)、ai-chat-service (3001)
 
 # Windows：构建并启动全部后端服务，再启动 Debug UI 开发服务器
-start-dev.bat
+pnpm start:dev
 ```
 
 **启动生产模式**：
 
 ```bash
 pnpm build
-start.bat
+pnpm start
 ```
 
 **验证安装**：
@@ -180,9 +180,9 @@ docs/               # Documentation
 
 ## Contributing and Security
 
-- 贡献代码前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md) 和目标包的 `AGENTS.md`。
-- 安全漏洞请按 [SECURITY.md](SECURITY.md) 私密报告，不要创建公开 Issue。
-- 社区参与适用 [Contributor Covenant](CODE_OF_CONDUCT.md)。
+- 贡献代码前请阅读 [CONTRIBUTING.md](docs/community/CONTRIBUTING.md) 和目标包的 `AGENTS.md`。
+- 安全漏洞请按 [SECURITY.md](docs/community/SECURITY.md) 私密报告，不要创建公开 Issue。
+- 社区参与适用 [Contributor Covenant](docs/community/CODE_OF_CONDUCT.md)。
 
 ## License
 
