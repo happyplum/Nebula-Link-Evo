@@ -1,7 +1,7 @@
 @echo off
 setlocal EnableDelayedExpansion
 
-cd /d "%~dp0"
+cd /d "%~dp0.."
 
 echo ==========================================
 echo   Stopping Nebula-Link Evo Services

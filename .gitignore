@@ -93,4 +93,6 @@ docs/superpowers/plans
 # ai-e2e runtime artifacts
 services/ai-e2e/exports/
 services/ai-e2e/screenshot-*.png
+.zcode/
+.playwright-cli/
 .omo

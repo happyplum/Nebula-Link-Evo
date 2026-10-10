@@ -3,7 +3,7 @@ setlocal EnableDelayedExpansion
 
 if "%NODE_ENV%"=="" set NODE_ENV=production
 
-cd /d "%~dp0"
+cd /d "%~dp0.."
 
 echo ==========================================
 echo   Nebula-Link Evo Production Startup
@@ -73,21 +73,21 @@ REM ============================================
 REM Step 4: Build packages sequentially
 REM ============================================
 echo [INFO] Building proxy-adapter...
-cmd /c "cd /d ""%~dp0services\proxy-adapter"" && pnpm build"
+cmd /c "cd /d ""%~dp0..\services\proxy-adapter"" && pnpm build"
 if %errorlevel% neq 0 (
     echo [ERROR] proxy-adapter build failed.
     exit /b 1
 )
 
 echo [INFO] Building ai-chat-service...
-cmd /c "cd /d ""%~dp0services\ai-chat-service"" && pnpm build"
+cmd /c "cd /d ""%~dp0..\services\ai-chat-service"" && pnpm build"
 if %errorlevel% neq 0 (
     echo [ERROR] ai-chat-service build failed.
     exit /b 1
 )
 
 echo [INFO] Building ai-e2e...
-cmd /c "cd /d ""%~dp0services\ai-e2e"" && pnpm build"
+cmd /c "cd /d ""%~dp0..\services\ai-e2e"" && pnpm build"
 if %errorlevel% neq 0 (
     echo [ERROR] ai-e2e build failed.
     exit /b 1

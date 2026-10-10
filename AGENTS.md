@@ -23,6 +23,7 @@ integrations/        Local controlled consumers (no browser engine ownership)
 config/             Shared config templates (not a package)
 patches/            pnpm patchedDependencies patch files (not a package)
 tools/              Utility scripts (not a package)
+scripts/            Root start/stop/start-dev batch entrypoints — invoke via pnpm start / stop / start:dev
 docs/               Architecture docs, API references, shipped manifests (not a package)
 ```
 
@@ -44,6 +45,7 @@ docs/               Architecture docs, API references, shipped manifests (not a 
 ## Commands
 
 ```bash
+pnpm start / stop / start:dev  # scripts\ 下生产启动/停止/开发批处理入口
 pnpm dev            # predev starts LiveKit → shared/renderer/client build → parallel dev for shared/debug-ui/proxy-adapter/ai-chat-service
 pnpm build          # shared → agent-activity-ui → agent-stream-client → integrations → debug-ui → proxy-adapter → ai-chat-service → ai-e2e
 pnpm test           # Node launcher lifecycle tests → pnpm -r test (vitest everywhere)
@@ -60,9 +62,9 @@ pnpm format         # prettier --write apps/debug-ui/src services/proxy-adapter/
 ## Hidden runtime order
 
 - Build order is strict: `shared` → `agent-activity-ui` → `agent-stream-client` → `browser-control-client` → `deepseek-harness-plugin` → `debug-ui` → `proxy-adapter` → `ai-chat-service` → `ai-e2e`.
-- `start.bat` is not a thin wrapper around `pnpm build`: it builds `shared`, starts LiveKit, verifies ports, then builds/starts `proxy-adapter`, `ai-chat-service` and `ai-e2e`.
+- `scripts/start.bat` is not a thin wrapper around `pnpm build`: it builds `shared`, starts LiveKit, verifies ports, then builds/starts `proxy-adapter`, `ai-chat-service` and `ai-e2e`.
 - `proxy-adapter` startup order matters: env load → DB backup init outside tests → browser-execution service init → tool provider registration (`ToolRegistry.registerProvider`) → HTTP routes → MCP/debug surfaces. `AppService` is only a tool/MCP inventory facade (`setToolRegistry`) and no longer owns browser lifecycle.
-- UI 独立 dev/build/test:e2e 通过 pnpm 依赖闭包构建 shared、agent-activity-ui 和 agent-stream-client；start.bat 的 ai-e2e build 同样准备这些 dist。
+- UI 独立 dev/build/test:e2e 通过 pnpm 依赖闭包构建 shared、agent-activity-ui 和 agent-stream-client；scripts/start.bat 的 ai-e2e build 同样准备这些 dist。
 - Chat reconnect always reboots from a fresh `agent_stream.snapshot` and then accepts only `agent_stream.event`; there is no parallel Chat wire contract.
 - `ai-chat-service` 配置加载器按进程工作目录依次搜索 `config/config.json`、`../config/config.json`、`../../config/config.json`、`nebula-link-evo/config/config.json`（显式 `configPath` 优先）；从 `services/ai-chat-service` 启动时，`../../config/config.json` 指向仓库根目录下的配置文件，不会自动搜索包内配置。`proxy-adapter` 不读取 AI provider 配置。
 - 环境文件由进程入口独立加载且入口是本进程唯一 owner：`services/proxy-adapter/src/server.ts` 与 `services/ai-chat-service/src/server.ts` 按各自服务目录的工作目录依次尝试 `.env`、`../.env`、`../../.env`；`services/ai-e2e/src/server/index.ts` 依次尝试 `.env.local`、`../.env`、`../../.env`，全部缺失时由 dotenv 回退工作目录 `.env`。均以既有 `process.env` 为最高优先级。不得在 `libs/shared` 或可复用 `buildApp()` 中增加 dotenv 副作用。
