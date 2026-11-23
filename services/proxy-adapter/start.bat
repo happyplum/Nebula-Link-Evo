@@ -5,6 +5,8 @@ REM ============================================
 REM Configuration
 REM ============================================
 cd /d "%~dp0"
+if "%NODE_ENV%"=="" set "NODE_ENV=production"
+if "%PROXY_PORT%"=="" set "PROXY_PORT=3000"
 
 echo ==========================================
 echo   Proxy Adapter Startup
@@ -20,14 +22,14 @@ if "%~1"=="--skip-build" set "SKIP_BUILD=1"
 REM ============================================
 REM Check if port 3000 is already in use
 REM ============================================
-echo [INFO] Checking port 3000...
-netstat -ano | findstr ":3000.*LISTENING" >nul 2>&1
+echo [INFO] Checking port %PROXY_PORT%...
+netstat -ano | findstr /R /C:":%PROXY_PORT%  *.*LISTENING" >nul 2>&1
 if not errorlevel 1 (
-    echo [ERROR] Port 3000 is already in use.
+    echo [ERROR] Port %PROXY_PORT% is already in use.
     echo         Run stop.bat to terminate the existing service.
     exit /b 1
 )
-echo [OK] Port 3000 is available.
+echo [OK] Port %PROXY_PORT% is available.
 echo.
 
 REM ============================================
@@ -62,8 +64,9 @@ if "%SKIP_BUILD%"=="0" (
 REM ============================================
 REM Start service
 REM ============================================
-echo [INFO] Starting Proxy Adapter on port 3000...
-start "Proxy Adapter" cmd /c "set NODE_ENV=production&& node dist/server.js"
+echo [INFO] Starting Proxy Adapter on port %PROXY_PORT%...
+node ..\..\tools\service-lifecycle.mjs start proxy-adapter %PROXY_PORT% "%~dp0." /api/v1/health node dist\server.js
+if errorlevel 1 exit /b 1
 
 REM ============================================
 REM Wait for service to be ready
@@ -79,7 +82,7 @@ if !WAIT_COUNT! gtr !MAX_WAIT! (
     exit /b 1
 )
 
-netstat -ano | findstr ":3000.*LISTENING" >nul 2>&1
+netstat -ano | findstr /R /C:":%PROXY_PORT%  *.*LISTENING" >nul 2>&1
 if errorlevel 1 (
     ping -n 2 127.0.0.1 >nul
     goto wait_loop
@@ -90,11 +93,11 @@ REM Success
 REM ============================================
 echo.
 echo ==========================================
-echo   Proxy Adapter is running on port 3000
+echo   Proxy Adapter is running on port %PROXY_PORT%
 echo ==========================================
 echo   PID:
-netstat -ano | findstr ":3000.*LISTENING"
+netstat -ano | findstr /R /C:":%PROXY_PORT%  *.*LISTENING"
 echo.
-echo   Press Ctrl+C in the Proxy Adapter window to stop.
+echo   Use the repository stop.bat to stop this managed service.
 echo   Or run stop.bat from this directory.
 echo.

@@ -27,14 +27,15 @@ const CONNECTIVITY_TIMEOUT_MS = 10000;
  * Uses a minimal API call (e.g., chat completion with max_tokens=1) to verify auth and network reachability.
  */
 export async function testConnectivity(
-  request: ConnectivityTestRequest
+  request: ConnectivityTestRequest,
+  managedConfig?: import('../config/schema.js').ResolvedConfig | null,
+  onAttemptStart?: () => void
 ): Promise<ConnectivityTestResponse> {
   const startTime = Date.now();
 
   try {
     // Load config to get defaults for optional fields
-    const loadResult = loadConfig();
-    const config = loadResult.config;
+    const config = managedConfig === undefined ? loadConfig().config : managedConfig;
 
     // Use request values or fall back to config defaults for provider and modelId
     // Note: apiKey and baseUrl must be in request or have config defaults
@@ -85,6 +86,31 @@ export async function testConnectivity(
       };
     }
 
+    try {
+      const parsedBaseUrl = new URL(baseUrl);
+      if (
+        !['http:', 'https:'].includes(parsedBaseUrl.protocol) ||
+        parsedBaseUrl.username ||
+        parsedBaseUrl.password ||
+        parsedBaseUrl.search ||
+        parsedBaseUrl.hash
+      ) {
+        return {
+          ok: false,
+          message: 'Base URL is invalid',
+          latencyMs: Date.now() - startTime,
+          providerErrorCode: 'NETWORK_ERROR',
+        };
+      }
+    } catch {
+      return {
+        ok: false,
+        message: 'Base URL is invalid',
+        latencyMs: Date.now() - startTime,
+        providerErrorCode: 'NETWORK_ERROR',
+      };
+    }
+
     if (request.apiKey) {
       apiKey = request.apiKey;
     } else if (providerConfig?.apiKey) {
@@ -97,6 +123,23 @@ export async function testConnectivity(
         providerErrorCode: 'AUTH_ERROR',
       };
     }
+    if (provider !== 'glm' && provider !== 'kimi') {
+      return {
+        ok: false,
+        message: 'Unsupported provider',
+        latencyMs: Date.now() - startTime,
+        providerErrorCode: 'UNKNOWN_ERROR',
+      };
+    }
+    if (provider === 'glm' && apiKey.split('.').length !== 2) {
+      return {
+        ok: false,
+        message: 'Provider authentication failed',
+        latencyMs: Date.now() - startTime,
+        providerErrorCode: 'AUTH_ERROR',
+      };
+    }
+    onAttemptStart?.();
 
     switch (provider) {
       case 'glm':
@@ -106,12 +149,7 @@ export async function testConnectivity(
         await testKimiConnectivity(baseUrl, apiKey, modelId);
         break;
       default:
-        return {
-          ok: false,
-          message: `Unsupported provider: ${provider}`,
-          latencyMs: Date.now() - startTime,
-          providerErrorCode: 'UNKNOWN_ERROR',
-        };
+        break;
     }
 
     return {
@@ -123,10 +161,25 @@ export async function testConnectivity(
     const normalizedError = normalizeError(error);
     return {
       ok: false,
-      message: normalizedError.message,
+      message: safeConnectivityMessage(normalizedError.code),
       latencyMs: Date.now() - startTime,
       providerErrorCode: normalizedError.code,
     };
+  }
+}
+
+function safeConnectivityMessage(code: NormalizedErrorCode): string {
+  switch (code) {
+    case 'AUTH_ERROR':
+      return 'Provider authentication failed';
+    case 'NETWORK_ERROR':
+      return 'Provider network request failed';
+    case 'MODEL_NOT_FOUND':
+      return 'Provider model is unavailable';
+    case 'TIMEOUT':
+      return 'Provider request timed out';
+    default:
+      return 'Provider request failed';
   }
 }
 

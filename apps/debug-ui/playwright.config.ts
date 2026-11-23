@@ -6,9 +6,13 @@ const debugDirectory = resolve(requireEnvironment('DEBUG_UI_E2E_PACKAGE_DIR'));
 const proxyPort = requiredPort('DEBUG_UI_E2E_PROXY_PORT');
 const aiPort = requiredPort('DEBUG_UI_E2E_AI_PORT');
 const uiPort = requiredPort('DEBUG_UI_E2E_UI_PORT');
+const adminAiPort = requiredPort('DEBUG_UI_E2E_ADMIN_AI_PORT');
+const adminUiPort = requiredPort('DEBUG_UI_E2E_ADMIN_UI_PORT');
 const proxyURL = `http://127.0.0.1:${proxyPort}`;
 const aiURL = `http://127.0.0.1:${aiPort}`;
 const uiURL = `http://127.0.0.1:${uiPort}`;
+const adminAiURL = `http://127.0.0.1:${adminAiPort}`;
+const adminUiURL = `http://127.0.0.1:${adminUiPort}`;
 
 /**
  * Playwright E2E Configuration for Debug UI
@@ -44,8 +48,18 @@ export default defineConfig({
   projects: [
     {
       name: 'chromium',
+      testIgnore: ['**/admin-gateway.spec.ts'],
       use: {
         ...devices['Desktop Chrome'],
+        viewport: { width: 1920, height: 1080 },
+      },
+    },
+    {
+      name: 'admin-chromium',
+      testMatch: ['**/admin-gateway.spec.ts'],
+      use: {
+        ...devices['Desktop Chrome'],
+        baseURL: `${adminUiURL}/debug/`,
         viewport: { width: 1920, height: 1080 },
       },
     },
@@ -71,7 +85,24 @@ export default defineConfig({
       reuseExistingServer: false,
       timeout: 60 * 1000,
       env: {
+        AI_CHAT_E2E_INSTANCE: 'default',
         AI_CHAT_E2E_PORT: String(aiPort),
+        AI_CHAT_E2E_UI_ORIGIN: uiURL,
+        DEBUG_UI_E2E_UI_PORT: String(uiPort),
+        PROXY_ADAPTER_URL: proxyURL,
+      },
+    },
+    {
+      command: 'node scripts/start-ai-chat-e2e.mjs',
+      cwd: debugDirectory,
+      url: `${adminAiURL}/api/v1/config`,
+      reuseExistingServer: false,
+      timeout: 60 * 1000,
+      env: {
+        AI_CHAT_E2E_INSTANCE: 'admin',
+        AI_CHAT_E2E_PORT: String(adminAiPort),
+        AI_CHAT_E2E_UI_ORIGIN: adminUiURL,
+        DEBUG_UI_E2E_UI_PORT: String(adminUiPort),
         PROXY_ADAPTER_URL: proxyURL,
       },
     },
@@ -83,6 +114,17 @@ export default defineConfig({
       timeout: 60 * 1000,
       env: {
         DEBUG_UI_AI_TARGET: aiURL,
+        DEBUG_UI_PROXY_TARGET: proxyURL,
+      },
+    },
+    {
+      command: `node node_modules/vite/bin/vite.js preview --host 127.0.0.1 --port ${adminUiPort}`,
+      cwd: debugDirectory,
+      url: `${adminUiURL}/debug/`,
+      reuseExistingServer: false,
+      timeout: 60 * 1000,
+      env: {
+        DEBUG_UI_AI_TARGET: adminAiURL,
         DEBUG_UI_PROXY_TARGET: proxyURL,
       },
     },

@@ -99,17 +99,17 @@ describe('VisionAnalyzer', () => {
     });
   });
 
-  it('retries transient parsing failures and classifies terminal timeout and model errors', async () => {
-    generate
-      .mockResolvedValueOnce(textResponse('not-json'))
-      .mockResolvedValueOnce(
-        response({ summary: 'recovered', notable_elements: [], risks: [], reasoning: '' })
-      );
-    await expect(createAnalyzer(1).analyzePage(snapshot)).resolves.toMatchObject({
-      summary: 'recovered',
+  it('does not retry after a model response and classifies timeout and model errors', async () => {
+    generate.mockResolvedValueOnce(textResponse('not-json'));
+    await expect(createAnalyzer(1).analyzePage(snapshot)).rejects.toMatchObject({
+      code: 'VISION_ERROR',
+      retryable: false,
     });
+    expect(generate).toHaveBeenCalledTimes(1);
 
-    generate.mockReset().mockRejectedValueOnce(new Error('request timeout'));
+    generate
+      .mockReset()
+      .mockRejectedValueOnce(new DOMException('request timed out', 'TimeoutError'));
     await expect(createAnalyzer().analyzePage(snapshot)).rejects.toMatchObject({
       name: 'VisionAnalysisError',
       code: 'VISION_TIMEOUT',
@@ -121,6 +121,42 @@ describe('VisionAnalyzer', () => {
       code: 'VISION_ERROR',
       retryable: false,
     } satisfies Partial<VisionAnalysisError>);
+  });
+
+  it('resolves a revision-specific model route for immutable Vision work', async () => {
+    generate.mockResolvedValueOnce(
+      response({ summary: 'Pinned', notable_elements: [], risks: [], reasoning: '' })
+    );
+    const visionConfig = {
+      maxTokens: 900,
+      temperature: 0.4,
+      timeoutMs: 2_500,
+      maxRetries: 0,
+    };
+    const resolver = vi.fn(() => ({
+      model: {} as never,
+      provider: 'backup',
+      modelId: 'vision-v2',
+      config: visionConfig,
+    }));
+    const analyzer = new VisionAnalyzer(resolver);
+    const controller = new AbortController();
+
+    await analyzer.analyzePage(snapshot, undefined, 12, controller.signal);
+
+    expect(resolver).toHaveBeenCalledWith(12);
+    expect(generate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model: expect.anything(),
+        maxOutputTokens: 900,
+        temperature: 0.4,
+        maxRetries: 0,
+        abortSignal: expect.any(AbortSignal),
+      })
+    );
+    const modelSignal = generate.mock.calls[0]?.[0]?.abortSignal as AbortSignal;
+    controller.abort();
+    expect(modelSignal.aborted).toBe(true);
   });
 });
 

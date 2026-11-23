@@ -14,7 +14,7 @@ services/proxy-adapter/  Browser MCP gateway — MCP Server, Playwright control,
   src/mcp-server/   MCP Server transport (StreamableHTTP)
   src/tools/        ToolRegistry + providers + MCP Server adapter
 services/ai-chat-service/ AI chat backend — conversation, provider orchestration, Chat SSE (:3001)
-apps/debug-ui/          Primary web UI — React SPA, Vite (:5173 dev)
+apps/debug-ui/          Management/debug UI — React SPA, Vite (:5173 dev; unified production launcher)
 services/ai-e2e/         AI E2E test orchestration (:3002)
   ui/               Nested workspace — React SPA served at /ai-e2e/ (:5174 dev)
 integrations/        Local controlled consumers (no browser engine ownership)
@@ -63,10 +63,12 @@ pnpm format         # prettier --write apps/debug-ui/src services/proxy-adapter/
 
 - Build order is strict: `shared` → `agent-activity-ui` → `agent-stream-client` → `browser-control-client` → `deepseek-harness-plugin` → `debug-ui` → `proxy-adapter` → `ai-chat-service` → `ai-e2e`.
 - `scripts/start.bat` is not a thin wrapper around `pnpm build`: it builds `shared`, starts LiveKit, verifies ports, then builds/starts `proxy-adapter`, `ai-chat-service` and `ai-e2e`.
+- `pnpm start` also builds/starts the local same-origin management host on `127.0.0.1:5173`: `/` redirects to `/debug/#/overview`, `/debug/` serves debug-ui, `/ai-e2e/` serves the E2E UI, and API paths are proxied to their owning service. Keep this entry local-only and retain the explicit proxy precedence for `/api/v1/admin/e2e` before `/api/v1/admin`.
+- Start/stop entrypoints use `tools/service-lifecycle.mjs` ownership records; stop only a recorded process that still matches its PID/command identity. A port listener not owned by the launcher must be preserved.
 - `proxy-adapter` startup order matters: env load → DB backup init outside tests → browser-execution service init → tool provider registration (`ToolRegistry.registerProvider`) → HTTP routes → MCP/debug surfaces. `AppService` is only a tool/MCP inventory facade (`setToolRegistry`) and no longer owns browser lifecycle.
 - UI 独立 dev/build/test:e2e 通过 pnpm 依赖闭包构建 shared、agent-activity-ui 和 agent-stream-client；scripts/start.bat 的 ai-e2e build 同样准备这些 dist。
 - Chat reconnect always reboots from a fresh `agent_stream.snapshot` and then accepts only `agent_stream.event`; there is no parallel Chat wire contract.
-- `ai-chat-service` 配置加载器按进程工作目录依次搜索 `config/config.json`、`../config/config.json`、`../../config/config.json`、`nebula-link-evo/config/config.json`（显式 `configPath` 优先）；从 `services/ai-chat-service` 启动时，`../../config/config.json` 指向仓库根目录下的配置文件，不会自动搜索包内配置。`proxy-adapter` 不读取 AI provider 配置。
+- `ai-chat-service` 管理配置由数据目录的 `gateway-config.sqlite` 首启迁移旧 JSON 并持有活动 revision；JSON 是导入/脱敏导出交换格式，不再是已初始化实例的可写运行源。`AI_CHAT_DATA_DIR` 指定数据目录，默认 `ai-chat-service` 工作目录下 `data/ai-chat-service`。首次迁移失败须经管理页修复，禁止覆盖数据库或静默退回 JSON。部署配置快照与凭据由 Windows 当前用户 DPAPI 保护且不复制进明文备份；恢复库缺少快照时仅本机管理 API 可用，固定路由从启动时选定的配置源恢复，不接受请求传入路径。`proxy-adapter` 不读取 AI provider 配置。
 - 环境文件由进程入口独立加载且入口是本进程唯一 owner：`services/proxy-adapter/src/server.ts` 与 `services/ai-chat-service/src/server.ts` 按各自服务目录的工作目录依次尝试 `.env`、`../.env`、`../../.env`；`services/ai-e2e/src/server/index.ts` 依次尝试 `.env.local`、`../.env`、`../../.env`，全部缺失时由 dotenv 回退工作目录 `.env`。均以既有 `process.env` 为最高优先级。不得在 `libs/shared` 或可复用 `buildApp()` 中增加 dotenv 副作用。
 - 升级被 `pnpm-workspace.yaml#patchedDependencies` 覆盖的依赖时，必须同步评估对应 patch：上游已包含所需行为时删除 patch 配置与文件，否则针对新版本重建 patch；两种情况都必须重新生成并校验 lockfile、Harness BOM/patch hash 及相关持久化测试，不得留下失效或无引用 patch。
 - pnpm 11 依赖安装保留默认 24 小时 `minimumReleaseAge` 与显式 `allowBuilds`；不得全局关闭供应链冷却或放宽构建脚本，确需立即采用的新版本只能在核验后按精确版本加入 `minimumReleaseAgeExclude`。

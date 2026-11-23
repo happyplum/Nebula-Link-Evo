@@ -10,7 +10,7 @@ Nebula-Link Evo 是一个基于 AI 的浏览器自动化平台，通过浏览器
 ## Architecture
 
 ```
-Browser ←→ Debug UI (:5173 dev)
+Browser ←→ 管理入口 / Debug UI (:5173)
               ↕ SSE (Chat)        ↕ REST (Browser/Config)
          AI Chat Service       Proxy Adapter
             (:3001)                (:3000)
@@ -34,7 +34,7 @@ Browser ←→ Debug UI (:5173 dev)
 
 **目标定位**：采用 7 级目标链，依次尝试 nebula-id → role → testid → aria → text → css → xpath 选择器，确保精准定位页面元素。
 
-**视觉标记**：Vision Marker System 使用 `data-nebula-id` 将操作坐标与 DOM 元素关联。截图/DOM 只能由预授权 operation 产生；Vision binding 必须匹配 session、Tab、operation、artifact、request hash、状态、SHA、MIME 与 size。Vision 配置通过 `config/config.json` 的 `defaults.vision` 指定角色模型；缺少模型能力或 secret 时 fail closed，不发布对应工具。
+**视觉标记**：Vision Marker System 使用 `data-nebula-id` 将操作坐标与 DOM 元素关联。截图/DOM 只能由预授权 operation 产生；Vision binding 必须匹配 session、Tab、operation、artifact、request hash、状态、SHA、MIME 与 size。Vision 模型由管理配置的 `defaults.vision` 指定；首次启动从原 `config/config.json` 导入，之后活动 revision 存在 SQLite；缺少模型能力或凭据时 fail closed，不发布对应工具。
 
 ### Agent Chat 会话
 
@@ -46,7 +46,7 @@ Browser ←→ Debug UI (:5173 dev)
 
 ### 实时观测与控制
 
-**Debug UI**：基于 React 19 的实时监控工作台，提供 Monitor（监控）、Control（控制）、AI（对话）三个活动视图，加右侧 DOM Elements（DOM 元素）/ 配置双标签面板；History（历史）与 Interactions（交互）活动视图规划中、当前未实现。
+**管理与调试界面**：同源管理入口 `/` 重定向到 `/debug/#/overview`，提供总览、供应商与模型、模型路由、调用与 Token、工具连接管理；`/debug/#/` 保留 Monitor（监控）、Control（控制）、AI（对话）和右侧 DOM Elements/配置面板，`/ai-e2e/` 提供 E2E 工作台。Chat 与调用记录可以按 sessionId 双向跳转，Chat 显示会话固定的配置版本，并可在空闲时显式切换到当前发布的决策模型。History（历史）与 Interactions（交互）活动视图仍未实现。
 
 **双画布系统**：MJPEG 30FPS 实时视频流和带标注的截图画面，同步显示浏览器状态和 AI 分析结果。
 
@@ -63,7 +63,7 @@ Browser ←→ Debug UI (:5173 dev)
 | Browser  | Playwright + Chromium                                                      |
 | AI       | Vercel AI SDK（默认依赖 `@ai-sdk/openai-compatible`；`@ai-sdk/openai` 为运行期动态加载支持项，非默认依赖；GLM JWT adapter） |
 | Protocol | MCP (Model Context Protocol)                                               |
-| Storage  | SQLite (sessions, messages, events)                                        |
+| Storage  | SQLite（会话状态、网关配置版本、调用元数据）+ JSONL transcript |
 
 ## Packages
 
@@ -71,7 +71,7 @@ Browser ←→ Debug UI (:5173 dev)
 | -------------------------------------- | ------------------------------------------ | ----- | -------------------------------------------------------------------------------------------------------- |
 | `proxy-adapter`                        | `services/proxy-adapter`                   | :3000 | 浏览器能力网关（3 个受控 operation MCP 工具、browser-execution 控制面、受仲裁调试流、LiveKit、健康检查） |
 | `ai-chat-service`                      | `services/ai-chat-service`                 | :3001 | 唯一 AI 驱动核心（统一 Harness、Chat/Agent Task、模型、Vision、MCP/Skills、预算、持久化与插件装配）      |
-| `debug-ui`                             | `apps/debug-ui`                            | :5173 | 实时调试监控面板（chat SSE → :3001, browser/debug → :3000）                                              |
+| `debug-ui`                             | `apps/debug-ui`                            | :5173 | 同源管理工作台与实时调试面板（AI 管理 → :3001, E2E → :3002, browser/debug → :3000）                      |
 | `ai-e2e`                               | `services/ai-e2e`                          | :3002 | 纯 semantic E2E 业务编排；通过 AgentTaskClient 与 SemanticBrowserClient 消费两个基础服务                 |
 | `shared`                               | `libs/shared`                              | —     | 共享类型和工具库                                                                                         |
 | `agent-activity-ui`                    | `libs/agent-activity-ui`                   | —     | 无状态 React renderer 与 shared Agent Stream 回放重导出（debug-ui 与 services/ai-e2e/ui 共用）           |
@@ -96,10 +96,10 @@ pnpm install
 ```bash
 # 复制示例文件
 copy .env.example .env
-# 编辑 .env 文件，设置 AI provider API key
+# 编辑 .env 文件，设置服务运行参数；Provider 凭据可在本机管理页面录入
 ```
 
-环境文件由各后端进程的可执行入口加载，`libs/shared` 与可复用应用工厂不加载 dotenv。服务进程从各自的 `services/<package>` 目录启动：`proxy-adapter`、`ai-chat-service` 依次尝试当前目录 `.env`、`../.env`、`../../.env`；`ai-e2e` 依次尝试当前目录 `.env.local`、`../.env`、`../../.env`，全部缺失时回退当前目录 `.env`。启动进程已有的环境变量优先，不由文件覆盖。AI provider 的 `config/config.json` 搜索是独立配置链，按 `ai-chat-service` 进程工作目录解析，不等同于 dotenv 搜索。
+环境文件由各后端进程的可执行入口加载，`libs/shared` 与可复用应用工厂不加载 dotenv。服务进程从各自的 `services/<package>` 目录启动：`proxy-adapter`、`ai-chat-service` 依次尝试当前目录 `.env`、`../.env`、`../../.env`；`ai-e2e` 依次尝试当前目录 `.env.local`、`../.env`、`../../.env`，全部缺失时回退当前目录 `.env`。启动进程已有的环境变量优先，不由文件覆盖。AI provider JSON 按 `ai-chat-service` 进程工作目录解析，并在首次启动导入管理 SQLite；后续以 active revision 为配置权威源。
 
 **启动开发模式**：
 
@@ -117,6 +117,12 @@ pnpm start:dev
 pnpm build
 pnpm start
 ```
+
+`pnpm start` 在本机 `127.0.0.1:5173` 提供统一入口：`/` 打开管理总览，`/debug/` 打开调试界面，`/ai-e2e/` 打开 E2E 工作台；管理 API 通过同源代理转发到对应后端。管理配置以 `ai-chat-service` 数据目录中的 SQLite revision store 为运行权威源；首次启动从原 JSON 配置导入，凭据经本机 vault 引用管理。JSON 仍可导入/导出，但导出会脱敏。开发模式仍由 Vite 提供 debug-ui，并代理到本机三个后端。
+
+部署配置快照和凭据保存在 Windows 当前用户加密 vault，不进入明文备份。若备份恢复后快照无法解密，服务只开放本机管理界面；管理员可调用 `POST /api/v1/admin/config/recover-deployment`，用本机管理 token 从启动时指定的配置源重建快照，然后重启服务。远端 MCP 工具只有在批准的发现摘要仍与当前摘要一致时才能启用。停止脚本只停止由对应启动器登记且仍匹配的服务进程，不会接管或终止外来进程。
+
+首次添加模型时，打开管理首页的「供应商与模型」，创建草稿并填写供应商地址和模型。保存草稿后录入密钥并测试线路，再到配置管理选择决策或视觉模型，校验并发布。可以在「调用与 Token」看到探测和业务请求实际使用的模型及上游尝试次数。已有 Chat 会话会继续使用原配置版本。
 
 **验证安装**：
 

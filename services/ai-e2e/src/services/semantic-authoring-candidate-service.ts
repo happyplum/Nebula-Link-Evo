@@ -180,6 +180,7 @@ export class SemanticAuthoringCandidateService {
         maxTokens: 16_000,
       },
       correlation: {
+        projectId: task.projectId,
         authoringJobId: task.jobId,
         authoringTaskId: task.taskId,
         businessVersionId: task.businessVersionId,
@@ -564,6 +565,7 @@ export class SemanticAuthoringCandidateService {
       },
       ...(sideEffectAuthorization ? { sideEffectAuthorization } : {}),
       correlation: {
+        projectId: task.projectId,
         authoringJobId: task.jobId,
         authoringTaskId: task.taskId,
         amendmentId,
@@ -627,6 +629,7 @@ export class SemanticAuthoringCandidateService {
         maxTokens: 8_000,
       },
       correlation: {
+        projectId: task.projectId,
         authoringJobId: task.jobId,
         authoringTaskId: task.taskId,
         businessVersionId: task.businessVersionId,

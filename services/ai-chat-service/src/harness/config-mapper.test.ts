@@ -54,6 +54,15 @@ function config(): Config {
 }
 
 describe('mapHarnessConfig', () => {
+  it('permits an operator to disable upstream retries', () => {
+    const raw = config();
+    raw.settings.maxRetries = 0;
+    const mapped = mapHarnessConfig(raw, {
+      dataDir: '.',
+      env: { NVIDIA_API_KEY: 'local-test', MCP_SAFE_FLAG: '1' },
+    });
+    expect(mapped.piAi.providers?.nvidia?.retryPolicy).toMatchObject({ maxRetries: 0 });
+  });
   it('maps provider, model and MCP fields without copying secret values', () => {
     const mapped = mapHarnessConfig(config(), {
       dataDir: 'C:\\nebula-data',

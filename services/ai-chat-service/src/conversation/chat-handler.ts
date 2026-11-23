@@ -11,6 +11,14 @@ import { createWorkerLogger } from '../services/logger.js';
 import { chatFailureState } from '../services/chat-failure-state.js';
 import type { HarnessRunScheduler } from '../harness/run-scheduler.js';
 import { ProviderError, PROVIDER_ERRORS } from '../services/provider/errors.js';
+import type { GatewayConfigStore } from '../admin/config-store.js';
+import type { VersionedModelRuntime } from '../admin/model-runtime.js';
+import {
+  bindModelRunContext,
+  createModelRunContext,
+  withModelRunContext,
+} from '../admin/usage-instrumentation.js';
+import { modelToolName } from '../harness/model-tool-name.js';
 
 interface ChatSendParams {
   sessionId: string;
@@ -38,14 +46,19 @@ export class ChatHandler {
 
   constructor(
     private readonly conversationManager: ConversationManager,
-    private readonly config: ResolvedConfig,
+    private readonly config: ResolvedConfig | null,
     private readonly harness: HarnessRuntime,
     private readonly projection: HarnessProjectionStore,
     private readonly sessionEventsDAO: SessionEventsDAO,
     private readonly sessionEventHub: SessionEventHub,
     private readonly sessionController: ChatSessionController,
     private readonly runScheduler: HarnessRunScheduler,
-    private readonly admitNewRun: () => void
+    private readonly admitNewRun: () => void,
+    private readonly gatewayConfigStore?: GatewayConfigStore,
+    private readonly modelRuntime?: Pick<
+      VersionedModelRuntime,
+      'routeForRevision' | 'candidateRoutesForRevision' | 'getUsageStore' | 'redactSensitiveText'
+    >
   ) {}
 
   getSessionEventsDAO(): SessionEventsDAO {
@@ -68,9 +81,11 @@ export class ChatHandler {
     }
     const content = params.message.trim();
     if (!content) throw new Error('Message content is required');
-    const session = this.requireSession(params.sessionId);
+    this.requireSession(params.sessionId);
     const messageId = params.messageId ?? randomUUID();
     await this.startRun(params.sessionId, execution, false, async (abortSignal, setHandle) => {
+      const session = this.requireSession(params.sessionId);
+      const route = await this.resolveSessionRoute(session.id, session.provider, session.model);
       const persisted = await this.harness.revision(SessionId(params.sessionId));
       if (
         abortSignal.aborted ||
@@ -80,14 +95,15 @@ export class ChatHandler {
       const handle = await this.harness.openSession({
         sessionId: SessionId(params.sessionId),
         route: {
-          provider: session.provider,
-          model: session.model,
-          temperature: this.config.settings.temperature,
-          maxTokens: this.config.settings.maxTokens,
+          provider: route.provider,
+          model: route.model,
+          temperature: route.temperature,
+          maxTokens: route.maxTokens,
         },
         resume: persisted !== undefined,
         signal: abortSignal,
-        setup: restrictRawProxyOperations,
+        setup: (agentContext) =>
+          restrictPinnedTools(agentContext, this.gatewayConfigStore, params.sessionId),
       });
       setHandle(handle);
       await this.followupAtCheckpoint(
@@ -102,23 +118,26 @@ export class ChatHandler {
   }
 
   async resumeSession(_clientId: string, sessionId: string): Promise<void> {
-    const session = this.requireSession(sessionId);
+    this.requireSession(sessionId);
     const revision = await this.harness.revision(SessionId(sessionId));
     if (!revision)
       throw new Error(`Cannot resume session ${sessionId}: durable Harness log not found`);
     const execution: ChatExecution = { runId: randomUUID(), statusOwner: 'chat-handler' };
     await this.startRun(sessionId, execution, true, async (abortSignal, setHandle) => {
+      const session = this.requireSession(sessionId);
+      const route = await this.resolveSessionRoute(session.id, session.provider, session.model);
       const handle = await this.harness.openSession({
         sessionId: SessionId(sessionId),
         route: {
-          provider: session.provider,
-          model: session.model,
-          temperature: this.config.settings.temperature,
-          maxTokens: this.config.settings.maxTokens,
+          provider: route.provider,
+          model: route.model,
+          temperature: route.temperature,
+          maxTokens: route.maxTokens,
         },
         resume: true,
         signal: abortSignal,
-        setup: restrictRawProxyOperations,
+        setup: (agentContext) =>
+          restrictPinnedTools(agentContext, this.gatewayConfigStore, sessionId),
       });
       setHandle(handle);
       await this.followupAtCheckpoint(
@@ -287,6 +306,40 @@ export class ChatHandler {
     if (failure) throw failure.error;
   }
 
+  private async resolveSessionRoute(
+    sessionId: string,
+    provider: string,
+    model: string
+  ): Promise<{
+    provider: string;
+    model: string;
+    temperature: number;
+    maxTokens: number;
+  }> {
+    if (this.gatewayConfigStore) {
+      if (!this.modelRuntime) throw new Error('Versioned model runtime is unavailable');
+      const revisionId = this.gatewayConfigStore.pin('chat', sessionId);
+      const route = await this.modelRuntime.routeForRevision(revisionId, provider, model);
+      if (route.temperature === undefined || route.maxTokens === undefined) {
+        throw new Error(`Model route for configuration revision ${revisionId} is incomplete`);
+      }
+      return {
+        provider: route.provider,
+        model: route.model,
+        temperature: route.temperature,
+        maxTokens: route.maxTokens,
+      };
+    }
+    if (this.modelRuntime) throw new Error('Gateway configuration store is unavailable');
+    if (!this.config) throw new Error('Chat model configuration is unavailable');
+    return {
+      provider,
+      model,
+      temperature: this.config.settings.temperature,
+      maxTokens: this.config.settings.maxTokens,
+    };
+  }
+
   private async catchUpAfterFailure(
     sessionId: string,
     handle: HarnessSessionHandle | undefined
@@ -343,7 +396,49 @@ export class ChatHandler {
     try {
       if (signal.aborted || !this.sessionController.isRunning(sessionId, runId)) return;
       const fromSeq = handle.events().length;
-      await handle.followup(text, messageId);
+      const revisionId = this.gatewayConfigStore?.pinnedRevision('chat', sessionId) ?? undefined;
+      if (revisionId !== undefined && this.modelRuntime) {
+        const session = this.requireSession(sessionId);
+        const selected = await this.modelRuntime.routeForRevision(
+          revisionId,
+          session.provider,
+          session.model
+        );
+        const fallbacks = await this.modelRuntime.candidateRoutesForRevision(
+          revisionId,
+          'decision'
+        );
+        const candidates = [
+          selected,
+          ...fallbacks.filter(
+            (candidate) =>
+              candidate.actualProvider !== selected.actualProvider ||
+              candidate.actualModel !== selected.actualModel
+          ),
+        ];
+        const modelContext = createModelRunContext({
+          store: this.modelRuntime.getUsageStore(),
+          source: 'chat',
+          configRevision: revisionId,
+          sessionId,
+          runId,
+          maxRetries: selected.maxRetries,
+          modelCandidates: candidates.map((candidate) => ({
+            provider: candidate.provider,
+            model: candidate.model,
+            actualProvider: candidate.actualProvider,
+            actualModel: candidate.actualModel,
+          })),
+        });
+        const unbind = bindModelRunContext(sessionId, modelContext);
+        try {
+          await withModelRunContext(modelContext, () => handle.followup(text, messageId));
+        } finally {
+          unbind();
+        }
+      } else {
+        await handle.followup(text, messageId);
+      }
       await this.flushAndProject(sessionId, handle);
       // Only this invocation's freshly flushed suffix may settle its lifecycle.
       const terminal = handle
@@ -353,15 +448,17 @@ export class ChatHandler {
       if (terminal?.type === 'turn/end') {
         const reason = terminal.data.reason;
         if (reason.kind === 'error') {
+          const message =
+            this.modelRuntime?.redactSensitiveText(reason.error.message) ?? reason.error.message;
           if (reason.error.code === PROVIDER_ERRORS.RATE_LIMITED) {
             throw new ProviderError(
               PROVIDER_ERRORS.RATE_LIMITED,
               this.requireSession(sessionId).provider,
               undefined,
-              reason.error.message
+              message
             );
           }
-          throw Object.assign(new Error(reason.error.message), { code: reason.error.code });
+          throw Object.assign(new Error(message), { code: reason.error.code });
         }
         if (reason.kind === 'blocked') this.sessionController.markAsPaused(sessionId, runId);
         if (reason.kind === 'aborted' || reason.kind === 'interrupted')
@@ -389,4 +486,20 @@ function restrictRawProxyOperations(agentContext: import('@deepseek-ai/cordis').
     .map((tool) => tool.name)
     .filter((name) => /(?:operation_execute|operation_get|operation_cancel)$/u.test(name));
   if (rawOperations.length > 0) agentContext.tools.restrict({ deny: rawOperations });
+}
+
+function restrictPinnedTools(
+  agentContext: import('@deepseek-ai/cordis').Context,
+  configStore: GatewayConfigStore | undefined,
+  sessionId: string
+): void {
+  restrictRawProxyOperations(agentContext);
+  if (!configStore) return;
+  const revisionId = configStore.pinnedRevision('chat', sessionId);
+  const vision = revisionId === null ? undefined : configStore.revision(revisionId)?.routes.vision;
+  if (!vision?.length) {
+    agentContext.tools.restrict({
+      deny: [modelToolName('vision.analyze_page'), modelToolName('vision.resolve_target')],
+    });
+  }
 }

@@ -4,6 +4,7 @@ import { VisionAnalysisError } from '../../vision/errors.js';
 import type { VisionSnapshotLoader } from '../../vision/snapshot-loader.js';
 import type { GatewayTool, ToolProvider, ToolProviderStatus } from '../types.js';
 import type { BrowserLocatorCandidate } from '@nebula-link-evo/shared';
+import { getModelRunContext, withModelRunContext } from '../../admin/usage-instrumentation.js';
 
 const MIN_TARGET_CONFIDENCE = 0.7;
 
@@ -90,10 +91,23 @@ export class VisionToolProvider extends EventEmitter implements ToolProvider {
         this.execute(async () => {
           const input = requireInput(args);
           const loaded = await this.snapshots.load(input.binding, context?.abortSignal);
-          const analysis = await this.analyzer.analyzePage(
-            loaded.snapshot,
-            typeof input.objective === 'string' ? input.objective : undefined
-          );
+          const runContext = getModelRunContext(context?.sessionId);
+          const revisionId = runContext?.configRevision;
+          const analysis = await (runContext
+            ? withModelRunContext(runContext, () =>
+                this.analyzer.analyzePage(
+                  loaded.snapshot,
+                  typeof input.objective === 'string' ? input.objective : undefined,
+                  revisionId,
+                  context?.abortSignal
+                )
+              )
+            : this.analyzer.analyzePage(
+                loaded.snapshot,
+                typeof input.objective === 'string' ? input.objective : undefined,
+                revisionId,
+                context?.abortSignal
+              ));
           return { ok: true, snapshot_id: loaded.snapshot.snapshot_id, ...analysis };
         }),
     };
@@ -118,11 +132,25 @@ export class VisionToolProvider extends EventEmitter implements ToolProvider {
           if (typeof input.description !== 'string' || !input.description.trim()) {
             throw new Error('description is required');
           }
+          const description = input.description.trim();
           const loaded = await this.snapshots.load(input.binding, context?.abortSignal);
-          const match = await this.analyzer.resolveTarget(
-            loaded.snapshot,
-            input.description.trim()
-          );
+          const runContext = getModelRunContext(context?.sessionId);
+          const revisionId = runContext?.configRevision;
+          const match = await (runContext
+            ? withModelRunContext(runContext, () =>
+                this.analyzer.resolveTarget(
+                  loaded.snapshot,
+                  description,
+                  revisionId,
+                  context?.abortSignal
+                )
+              )
+            : this.analyzer.resolveTarget(
+                loaded.snapshot,
+                description,
+                revisionId,
+                context?.abortSignal
+              ));
           const element = match.nebula_id
             ? loaded.snapshot.elements_map[match.nebula_id]
             : undefined;

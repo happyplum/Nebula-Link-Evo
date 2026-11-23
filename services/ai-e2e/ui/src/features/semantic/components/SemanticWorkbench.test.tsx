@@ -341,6 +341,20 @@ describe('SemanticWorkbench', () => {
     );
   });
 
+  it('运行与编排工作台分别深链到当前上下文的模型调用', async () => {
+    renderRun();
+    expect(await screen.findByRole('link', { name: '查看此运行的模型调用' })).toHaveAttribute(
+      'href',
+      'http://127.0.0.1:5173/debug/#/calls?runId=run1'
+    );
+
+    renderAuthoring('/semantic/p1/authoring/v1?job=authoring1');
+    expect(await screen.findByRole('link', { name: '查看此编排任务的模型调用' })).toHaveAttribute(
+      'href',
+      'http://127.0.0.1:5173/debug/#/calls?authoringJobId=authoring1'
+    );
+  });
+
   it('新项目深链接只自动创建一次 bootstrap Agent 任务', async () => {
     renderAuthoring(
       '/semantic/p1/authoring/v1?bootstrap=1&url=https%3A%2F%2Fexample.test%2F&page=page1&module=m1&scenario=sc1'

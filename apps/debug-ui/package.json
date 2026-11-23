@@ -4,7 +4,7 @@
   "license": "AGPL-3.0-only",
   "type": "module",
   "scripts": {
-    "dev": "pnpm --filter @nebula-link-evo/agent-activity-ui... --filter @nebula-link-evo/agent-stream-client... build && vite --host --port 5173",
+    "dev": "pnpm --filter @nebula-link-evo/agent-activity-ui... --filter @nebula-link-evo/agent-stream-client... build && vite",
     "build": "pnpm --filter @nebula-link-evo/agent-activity-ui... --filter @nebula-link-evo/agent-stream-client... build && vite build",
     "preview": "vite preview --host --port 4173",
     "test": "vitest run",

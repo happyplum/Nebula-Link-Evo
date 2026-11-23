@@ -55,6 +55,62 @@ describe('AgentTaskService', () => {
     expect(execute).toHaveBeenCalledTimes(1);
   });
 
+  it('pins the accepted revision before execution and keeps an idempotent replay on that pin', async () => {
+    const repository = new AgentTaskRepository(':memory:');
+    const execute = vi.fn(async () => ({
+      output: { result: 'ok' },
+      terminationReason: 'stop',
+      usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2, modelTurns: 1, toolCalls: 0 },
+      toolCalls: [],
+    }));
+    const configStore = {
+      activeOrNull: vi.fn(() => ({ id: 17 })),
+      pin: vi.fn(() => 17),
+      unpin: vi.fn(),
+    };
+    const service = new AgentTaskService(
+      repository,
+      { execute },
+      { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      undefined,
+      undefined,
+      undefined,
+      configStore as never
+    );
+    services.push(service);
+
+    const created = service.create(request(), { idempotencyKey: 'idem-pinned' });
+    const replay = service.create(request(), { idempotencyKey: 'idem-pinned' });
+    await vi.waitFor(() => expect(service.get(created.task.taskId).status).toBe('completed'));
+
+    expect(replay).toMatchObject({ created: false, task: { taskId: created.task.taskId } });
+    expect(configStore.pin).toHaveBeenCalledExactlyOnceWith('task', created.task.taskId);
+    expect(configStore.unpin).not.toHaveBeenCalled();
+    expect(execute).toHaveBeenCalledWith(expect.objectContaining({ configRevisionId: 17 }));
+  });
+
+  it('rejects new tasks before scheduling when no active config is available', () => {
+    const repository = new AgentTaskRepository(':memory:');
+    const configStore = {
+      activeOrNull: vi.fn(() => null),
+      pin: vi.fn(),
+      unpin: vi.fn(),
+    };
+    const service = new AgentTaskService(
+      repository,
+      { execute: vi.fn() },
+      { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      undefined,
+      undefined,
+      undefined,
+      configStore as never
+    );
+    services.push(service);
+
+    expect(() => service.create(request())).toThrow('AI configuration is not ready');
+    expect(configStore.pin).not.toHaveBeenCalled();
+  });
+
   it('maps missing dependencies to blocked', async () => {
     const repository = new AgentTaskRepository(':memory:');
     const service = new AgentTaskService(

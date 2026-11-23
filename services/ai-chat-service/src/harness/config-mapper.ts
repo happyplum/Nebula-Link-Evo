@@ -24,25 +24,15 @@ export function mapHarnessConfig(
   const vision = config.defaults.vision
     ? parseModelSelector(config.defaults.vision, 'defaults.vision', config)
     : undefined;
-  const maxRetries = positiveIntegerSetting(
-    config.settings.maxRetries,
-    env,
-    3,
-    'settings.maxRetries'
-  );
-  const timeoutMs = positiveIntegerSetting(
-    config.settings.timeout,
-    env,
-    30_000,
-    'settings.timeout'
-  );
-  const configuredMaxTokens = positiveIntegerSetting(
+  const maxRetries = integerSetting(config.settings.maxRetries, env, 3, 'settings.maxRetries', 0);
+  const timeoutMs = integerSetting(config.settings.timeout, env, 30_000, 'settings.timeout');
+  const configuredMaxTokens = integerSetting(
     config.settings.maxTokens,
     env,
     1_000,
     'settings.maxTokens'
   );
-  const contextWindow = positiveIntegerSetting(
+  const contextWindow = integerSetting(
     config.settings.contextWindowTokens ?? 131_072,
     env,
     131_072,
@@ -101,15 +91,25 @@ export function mapHarnessConfig(
     throw new Error(`Default decision provider ${decision.provider} is unavailable`);
   }
   return {
-    sessionRoot: resolve(options.dataDir, 'harness-sessions'),
-    attachmentRoot: resolve(options.dataDir, 'harness-attachments'),
-    persona: options.persona ?? '你是 Nebula-Link Evo 的智能助手。',
-    maxParallelToolCalls: 4,
+    ...mapHarnessInfrastructure(config, options),
     piAi: { providers: piProviders },
     ...(glm ? { glm } : {}),
     decision: { ...decision, temperature, maxTokens: configuredMaxTokens },
     ...(vision ? { vision: { ...vision, temperature, maxTokens: configuredMaxTokens } } : {}),
-    mcp: mapMcpConfig(config, options.cwd ?? process.cwd(), env),
+  };
+}
+
+/** Deployment-owned transports and storage can start before a model revision is available. */
+export function mapHarnessInfrastructure(
+  config: Pick<Config, 'mcp'>,
+  options: MapHarnessConfigOptions
+) {
+  return {
+    sessionRoot: resolve(options.dataDir, 'harness-sessions'),
+    attachmentRoot: resolve(options.dataDir, 'harness-attachments'),
+    persona: options.persona ?? '你是 Nebula-Link Evo 的智能助手。',
+    maxParallelToolCalls: 4,
+    mcp: mapMcpConfig(config, options.cwd ?? process.cwd(), options.env ?? process.env),
   };
 }
 
@@ -190,7 +190,7 @@ function buildPiModels(
 }
 
 function mapMcpConfig(
-  config: Config,
+  config: Pick<Config, 'mcp'>,
   cwd: string,
   env: Readonly<Record<string, string | undefined>>
 ): DshMcpConfig[] {
@@ -287,15 +287,16 @@ function settingText(
   return resolved || String(fallback);
 }
 
-function positiveIntegerSetting(
+function integerSetting(
   value: number | string,
   env: Readonly<Record<string, string | undefined>>,
   fallback: number,
-  path: string
+  path: string,
+  minimum = 1
 ): number {
   const parsed = Number(settingText(value, env, fallback, path));
-  if (!Number.isSafeInteger(parsed) || parsed <= 0)
-    throw new Error(`${path} must be a positive integer`);
+  if (!Number.isSafeInteger(parsed) || parsed < minimum)
+    throw new Error(`${path} must be an integer of at least ${minimum}`);
   return parsed;
 }
 

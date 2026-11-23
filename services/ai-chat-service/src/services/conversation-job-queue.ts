@@ -64,78 +64,80 @@ export class ConversationJobQueue {
   }
 
   async enqueue(payload: JobPayload): Promise<string> {
-    if (!this.accepting) {
-      throw new ServiceUnavailableError('Job queue is shutting down');
-    }
-    if (this.jobs.size >= this.maxQueueSize) {
-      throw new ServiceUnavailableError('Job queue is full');
-    }
-    this.admitNewRun();
+    let job!: Job & JobPayload;
+    await this.sessionLock(payload.sessionId).runExclusive(() => {
+      if (!this.accepting) {
+        throw new ServiceUnavailableError('Job queue is shutting down');
+      }
+      if (this.jobs.size >= this.maxQueueSize) {
+        throw new ServiceUnavailableError('Job queue is full');
+      }
+      this.admitNewRun();
 
-    const id = randomUUID();
-    this.runScheduler.enqueue({
-      runId: id,
-      ownerType: 'chat',
-      ownerId: payload.sessionId,
-      messageId: payload.messageId ?? id,
-      ...(payload.idempotencyKey ? { idempotencyKey: payload.idempotencyKey } : {}),
-    });
-    const originalExecute = payload.execute;
+      const id = randomUUID();
+      this.runScheduler.enqueue({
+        runId: id,
+        ownerType: 'chat',
+        ownerId: payload.sessionId,
+        messageId: payload.messageId ?? id,
+        ...(payload.idempotencyKey ? { idempotencyKey: payload.idempotencyKey } : {}),
+      });
+      const originalExecute = payload.execute;
 
-    const job: Job & JobPayload = {
-      ...payload,
-      id,
-      status: 'queued',
-      createdAt: new Date(),
-      execute: async (context) => {
-        await this.sessionController.beginRun(payload.sessionId, id);
-        let attempts = 0;
-        while (attempts < MAX_RETRIES) {
-          if (
-            this.jobs.get(job.id)?.status === 'cancelled' ||
-            !this.sessionController.isRunning(payload.sessionId, id)
-          )
-            return;
-          try {
-            await originalExecute(context);
-            this.sessionController.complete(payload.sessionId, id);
-            return;
-          } catch (error) {
+      job = {
+        ...payload,
+        id,
+        status: 'queued',
+        createdAt: new Date(),
+        execute: async (context) => {
+          await this.sessionController.beginRun(payload.sessionId, id);
+          let attempts = 0;
+          while (attempts < MAX_RETRIES) {
             if (
               this.jobs.get(job.id)?.status === 'cancelled' ||
               !this.sessionController.isRunning(payload.sessionId, id)
             )
               return;
-            attempts++;
-            const failure = chatFailureState(error, attempts);
-            if (!failure.retryable) {
-              this.sessionController.block(payload.sessionId, id, failure.agentState);
+            try {
+              await originalExecute(context);
+              this.sessionController.complete(payload.sessionId, id);
               return;
-            }
-            if (attempts < MAX_RETRIES) {
-              if (!this.sessionController.recordRetry(payload.sessionId, id, failure.agentState))
+            } catch (error) {
+              if (
+                this.jobs.get(job.id)?.status === 'cancelled' ||
+                !this.sessionController.isRunning(payload.sessionId, id)
+              )
                 return;
-              continue;
+              attempts++;
+              const failure = chatFailureState(error, attempts);
+              if (!failure.retryable) {
+                this.sessionController.block(payload.sessionId, id, failure.agentState);
+                return;
+              }
+              if (attempts < MAX_RETRIES) {
+                if (!this.sessionController.recordRetry(payload.sessionId, id, failure.agentState))
+                  return;
+                continue;
+              }
+              this.sessionController.block(payload.sessionId, id, failure.agentState);
+              throw error;
             }
-            this.sessionController.block(payload.sessionId, id, failure.agentState);
-            throw error;
           }
-        }
-      },
-    };
+        },
+      };
 
-    this.jobs.set(id, job);
-    this.sessionLastActive.set(job.sessionId, Date.now());
+      this.jobs.set(job.id, job);
+      this.sessionLastActive.set(job.sessionId, Date.now());
 
-    // Emit job.queued event
-    if (this.eventHub) {
-      this.eventHub.emitJobQueued(payload.sessionId, {
-        jobId: id,
-        messageId: payload.messageId ?? '',
-        contentPreview: payload.contentPreview ?? '',
-        createdAt: job.createdAt.getTime(),
-      });
-    }
+      if (this.eventHub) {
+        this.eventHub.emitJobQueued(payload.sessionId, {
+          jobId: job.id,
+          messageId: payload.messageId ?? '',
+          contentPreview: payload.contentPreview ?? '',
+          createdAt: job.createdAt.getTime(),
+        });
+      }
+    });
 
     // Start execution in background on next tick
     const run = Promise.resolve().then(() => this.executeJob(job));
@@ -144,15 +146,21 @@ export class ConversationJobQueue {
       .catch((err) => logger.error({ err }, 'Job execution failed'))
       .finally(() => this.runs.delete(run));
 
-    return id;
+    return job.id;
+  }
+
+  async withSessionIdle<T>(
+    sessionId: string,
+    work: () => Promise<T> | T
+  ): Promise<{ busy: true } | { busy: false; value: T }> {
+    return this.sessionLock(sessionId).runExclusive(async () => {
+      if (this.getPendingJobs(sessionId).length > 0) return { busy: true };
+      return { busy: false, value: await work() };
+    });
   }
 
   private async executeJob(job: Job & JobPayload): Promise<void> {
-    let lock = this.sessionLocks.get(job.sessionId);
-    if (!lock) {
-      lock = new Mutex();
-      this.sessionLocks.set(job.sessionId, lock);
-    }
+    const lock = this.sessionLock(job.sessionId);
 
     await lock
       .runExclusive(async () => {
@@ -192,6 +200,15 @@ export class ConversationJobQueue {
       .finally(() => this.runScheduler.complete(job.id));
 
     this.sessionLastActive.set(job.sessionId, Date.now());
+  }
+
+  private sessionLock(sessionId: string): Mutex {
+    let lock = this.sessionLocks.get(sessionId);
+    if (!lock) {
+      lock = new Mutex();
+      this.sessionLocks.set(sessionId, lock);
+    }
+    return lock;
   }
 
   getStatus(jobId: string): Job | undefined {

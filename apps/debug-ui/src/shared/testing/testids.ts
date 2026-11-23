@@ -97,6 +97,9 @@ export const testIds = {
   configConnectivityTest: 'config-connectivity-test',
   configAiTest: 'config-ai-test',
   configContent: 'config-content',
+  adminProviderPrefix: 'admin-provider-',
+  adminAddProviderForm: 'admin-add-provider-form',
+  adminAddModelFormPrefix: 'admin-add-model-form-',
   // DOM Elements
   domElementsMarkerToggle: 'dom-elements-marker-toggle',
   domElementsGetDomBtn: 'dom-elements-get-dom-btn',

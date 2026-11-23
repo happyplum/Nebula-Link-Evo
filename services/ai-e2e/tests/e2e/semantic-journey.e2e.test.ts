@@ -3,6 +3,8 @@ import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { startOpenAiFixture } from '../../../ai-chat-service/tests/e2e/openai-fixture-server.mjs';
+import { semanticJourneyCompletion } from './semantic-model-fixture.mjs';
 import { buildApp as buildProxyApp } from '../../../proxy-adapter/src/server.js';
 import { DatabaseManager } from '../../src/database/db.js';
 import { hashValue } from '../../src/database/repositories/semantic-repository-utils.js';
@@ -37,6 +39,7 @@ describe('semantic product journey', () => {
   let coordinator: SemanticCoordinatorService;
   let artifactStore: SemanticArtifactStore;
   let journeyPlanPath: string;
+  let modelFixture: Awaited<ReturnType<typeof startOpenAiFixture>>;
 
   beforeAll(async () => {
     delete process.env.LIVEKIT_API_KEY;
@@ -53,7 +56,11 @@ describe('semantic product journey', () => {
     const pluginLockPath = join(root, 'trusted-harness-plugins.lock.json');
     journeyPlanPath = join(root, 'journey-plan.json');
     await mkdir(dataDir, { recursive: true });
-    await writeFile(configPath, JSON.stringify(testConfig()), 'utf8');
+    modelFixture = await startOpenAiFixture({
+      credentials: { 'deterministic-test-key': 'semantic-journey' },
+      complete: (body) => semanticJourneyCompletion(body, journeyPlanPath),
+    });
+    await writeFile(configPath, JSON.stringify(testConfig(modelFixture.baseUrl)), 'utf8');
     await writeFile(pluginLockPath, JSON.stringify(testPluginLock(proxyUrl)), 'utf8');
     await writeJourneyPlan({ formalResult: 'succeeded' });
     const started = await startAiChatProcess({
@@ -62,7 +69,6 @@ describe('semantic product journey', () => {
       configPath,
       pluginLockPath,
       proxyUrl,
-      journeyPlanPath,
     });
     aiChatProcess = started.process;
     aiChatUrl = started.url;
@@ -106,6 +112,7 @@ describe('semantic product journey', () => {
   afterAll(async () => {
     await aiE2eApp?.close();
     if (aiChatProcess) await stopChild(aiChatProcess);
+    await modelFixture?.close();
     await proxyApp?.close();
     DatabaseManager.resetInstance();
     await rm(root, { recursive: true, force: true });
@@ -323,6 +330,7 @@ describe('semantic product journey', () => {
         expect.objectContaining({ operation: 'url', status: 'succeeded' }),
       ]),
     });
+    await expectModelFixtureUsed();
     expect(await fetch(`${aiE2eUrl}/api/projects/${workspace.id}`)).toMatchObject({ status: 404 });
   });
 
@@ -524,6 +532,7 @@ describe('semantic product journey', () => {
             .get(runView.id) as { count: number }
         ).count
       ).toBe(agentCount);
+      await expectModelFixtureUsed();
     } finally {
       await writeJourneyPlan({ formalResult: 'succeeded' });
     }
@@ -562,6 +571,7 @@ describe('semantic product journey', () => {
       tasks: db.prepare('SELECT state, current_attempt_id FROM authoring_tasks').all(),
       attempts: db.prepare('SELECT status, error_json FROM authoring_attempts').all(),
       amendments: db.prepare('SELECT state FROM authoring_amendments').all(),
+      modelFixture: await (await fetch(modelFixture.stateUrl)).json(),
       outbox: db
         .prepare(
           'SELECT target_service, command_type, status, last_error_json FROM integration_outbox'
@@ -582,6 +592,13 @@ describe('semantic product journey', () => {
 
   async function writeJourneyPlan(plan: Record<string, unknown>): Promise<void> {
     await writeFile(journeyPlanPath, JSON.stringify(plan), 'utf8');
+  }
+
+  async function expectModelFixtureUsed(): Promise<void> {
+    const response = await fetch(modelFixture.stateUrl);
+    expect(response.status).toBe(200);
+    const state = (await response.json()) as { requestCount: number };
+    expect(state.requestCount).toBeGreaterThan(0);
   }
 });
 
@@ -648,14 +665,14 @@ function markStarterGraphVerified(versionId: string, deploymentRevisionId: strin
   return { scenarioRevisionId: scenario.revision_id };
 }
 
-function testConfig(): Record<string, unknown> {
+function testConfig(baseUrl: string): Record<string, unknown> {
   return {
     version: '2.0',
     providers: {
       test: {
         enabled: true,
         apiKey: '{E2E_TEST_API_KEY}',
-        baseUrl: 'http://127.0.0.1:1/v1',
+        baseUrl,
         models: {
           decision: { type: 'decision', capabilities: ['decision'], maxTokens: 24_000 },
           vision: { type: 'vision', capabilities: ['vision'], maxTokens: 8_000 },
@@ -697,7 +714,6 @@ async function startAiChatProcess(options: {
   configPath: string;
   pluginLockPath: string;
   proxyUrl: string;
-  journeyPlanPath: string;
 }): Promise<{ process: ChildProcess; url: string }> {
   const child = spawn(
     process.execPath,
@@ -709,7 +725,6 @@ async function startAiChatProcess(options: {
         AI_CHAT_E2E_CONFIG_PATH: options.configPath,
         AI_CHAT_E2E_DATA_DIR: options.dataDir,
         AI_CHAT_E2E_PLUGIN_LOCK_PATH: options.pluginLockPath,
-        AI_E2E_JOURNEY_PLAN_PATH: options.journeyPlanPath,
         PROXY_ADAPTER_URL: options.proxyUrl,
         E2E_TEST_API_KEY: 'deterministic-test-key',
         TEST_MODE: 'true',

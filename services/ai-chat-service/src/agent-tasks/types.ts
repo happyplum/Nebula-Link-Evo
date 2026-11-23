@@ -40,6 +40,7 @@ export interface AgentTaskSkillExecution {
 
 export interface AgentTaskExecutionContext {
   taskId: string;
+  configRevisionId?: number;
   request: CreateAgentTaskRequest;
   browserSteps: ReadonlyMap<string, AgentTaskBrowserStep>;
   deadlineAt: number;

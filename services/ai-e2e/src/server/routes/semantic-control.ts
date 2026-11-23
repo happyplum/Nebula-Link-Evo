@@ -3,6 +3,7 @@ import { Type, type Static } from '@sinclair/typebox';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { SnapshotFirstSseWriter, encodeSseJsonFrame } from '@nebula-link-evo/shared';
 import type { SemanticQueryService } from '../../services/semantic-query-service.js';
+import { SemanticAttentionPageSchema } from '../../contracts/semantic-attention.js';
 import { ServiceError } from '../../services/service-error.js';
 import type { ApiSuccess, SemanticEventV1 } from '../../contracts/semantic-control.js';
 import type {
@@ -34,6 +35,13 @@ const EventLogQuerySchema = Type.Object(
   {
     afterSeq: Type.Optional(Type.Integer({ minimum: 0, default: 0 })),
     limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 500, default: 100 })),
+  },
+  { additionalProperties: false }
+);
+const AttentionQuerySchema = Type.Object(
+  {
+    limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100, default: 50 })),
+    offset: Type.Optional(Type.Integer({ minimum: 0, default: 0 })),
   },
   { additionalProperties: false }
 );
@@ -80,6 +88,21 @@ const semanticControlRoutes: FastifyPluginAsyncTypebox<SemanticControlRoutesOpti
       },
     },
     async (request) => success(request, requireService().getCapabilities())
+  );
+
+  fastify.get<{ Querystring: Static<typeof AttentionQuerySchema> }>(
+    '/admin/e2e/attention',
+    {
+      schema: {
+        querystring: AttentionQuerySchema,
+        response: { 200: apiSuccessSchema(SemanticAttentionPageSchema), ...ErrorResponses },
+      },
+    },
+    async (request) =>
+      success(
+        request,
+        requireService().listAttention(request.query.limit ?? 50, request.query.offset ?? 0)
+      )
   );
 
   fastify.get<{ Params: Static<typeof VersionParamsSchema> }>(

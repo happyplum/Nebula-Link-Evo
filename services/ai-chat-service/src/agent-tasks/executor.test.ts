@@ -15,6 +15,8 @@ import type { AgentTaskError } from './errors.js';
 import type { GatewayTool } from '../tools/types.js';
 import type { CreateAgentTaskRequest } from '@nebula-link-evo/shared/types/agent-task';
 import type { AgentTaskExecutionContext } from './types.js';
+import { getModelRunContext } from '../admin/usage-instrumentation.js';
+import { GatewayUsageStore } from '../admin/usage-store.js';
 
 const config = {
   version: '2.0',
@@ -33,6 +35,7 @@ const config = {
 
 class SubmitAdapter extends LlmAdapter {
   readonly requests: GenerateOptions[] = [];
+  readonly runContexts: Array<ReturnType<typeof getModelRunContext>> = [];
 
   constructor(private readonly callProductTool = false) {
     super();
@@ -44,6 +47,7 @@ class SubmitAdapter extends LlmAdapter {
 
   async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
     this.requests.push(options);
+    this.runContexts.push(getModelRunContext(options.sessionId));
     const productCall = this.callProductTool && this.requests.length === 1;
     const name = productCall
       ? options.tools?.find((tool) => tool.name !== 'submit_result')?.name
@@ -201,6 +205,146 @@ describe('AgentTaskModelExecutor', () => {
       await fixture.runtime.dispose();
     }
   }, 20_000);
+
+  it('runs every turn with the accepted revision, ordered candidates, and trusted correlation', async () => {
+    const fixture = await runtimeFixture();
+    const temporaryRoot = fileURLToPath(new URL('../../../../.tmp/', import.meta.url));
+    await mkdir(temporaryRoot, { recursive: true });
+    const usageRoot = await mkdtemp(join(temporaryRoot, 'nebula-task-usage-'));
+    roots.push(usageRoot);
+    const usageStore = new GatewayUsageStore(usageRoot);
+    const taskRequest = request();
+    taskRequest.correlation = {
+      projectId: 'project-1',
+      businessVersionId: 'version-2',
+      authoringJobId: 'authoring-3',
+      runId: 'run-4',
+    };
+    taskRequest.toolPolicy.allow = ['vision.analyze_page'];
+    const configStore = {
+      revision: vi.fn(() => ({
+        id: 23,
+        routes: { decision: ['primary/model-a', 'backup/model-b'], vision: [] },
+      })),
+    };
+    const modelRuntime = {
+      candidateRoutesForRevision: vi.fn(async (revisionId: number) => [
+        {
+          revisionId,
+          provider: 'test',
+          model: 'decision',
+          actualProvider: 'primary',
+          actualModel: 'model-a',
+          temperature: 0.1,
+          maxTokens: 100,
+          maxRetries: 3,
+        },
+        {
+          revisionId,
+          provider: 'test',
+          model: 'decision',
+          actualProvider: 'backup',
+          actualModel: 'model-b',
+          temperature: 0.1,
+          maxTokens: 100,
+          maxRetries: 3,
+        },
+      ]),
+      getUsageStore: vi.fn(() => usageStore),
+      redactSensitiveText: vi.fn((value: string) => value),
+    };
+    const executor = new AgentTaskModelExecutor({
+      config: config as never,
+      harness: fixture.runtime,
+      toolRegistry: productRegistry(['vision.analyze_page']),
+      configStore: configStore as never,
+      modelRuntime: modelRuntime as never,
+    });
+    const context = executionContext(taskRequest);
+    context.configRevisionId = 23;
+    try {
+      await executor.execute(context);
+
+      expect(modelRuntime.candidateRoutesForRevision).toHaveBeenCalledExactlyOnceWith(
+        23,
+        'decision'
+      );
+      expect(fixture.adapter.requests[0]?.tools?.map((tool) => tool.name)).toEqual([
+        'submit_result',
+      ]);
+      expect(fixture.adapter.runContexts[0]).toMatchObject({
+        source: 'agent_task',
+        configRevision: 23,
+        taskId: 'task-1',
+        preferredCandidateIndex: 0,
+        maxRetries: 3,
+        projectId: 'project-1',
+        businessVersionId: 'version-2',
+        authoringJobId: 'authoring-3',
+        runId: 'run-4',
+        modelCandidates: [
+          {
+            provider: 'test',
+            model: 'decision',
+            actualProvider: 'primary',
+            actualModel: 'model-a',
+          },
+          {
+            provider: 'test',
+            model: 'decision',
+            actualProvider: 'backup',
+            actualModel: 'model-b',
+          },
+        ],
+      });
+      expect(fixture.adapter.runContexts[0]).not.toHaveProperty('sessionId');
+      expect(usageStore.listAttempts({ taskId: 'task-1' }).items).toMatchObject([
+        {
+          source: 'agent_task',
+          configRevision: 23,
+          taskId: 'task-1',
+          provider: 'primary',
+          model: 'model-a',
+          projectId: 'project-1',
+          businessVersionId: 'version-2',
+          authoringJobId: 'authoring-3',
+          runId: 'run-4',
+        },
+      ]);
+      expect(usageStore.listAttempts({ taskId: 'task-1' }).items[0]).not.toHaveProperty(
+        'sessionId'
+      );
+    } finally {
+      usageStore.close();
+      await fixture.runtime.dispose();
+    }
+  }, 20_000);
+
+  it('redacts provider credentials from persisted task errors', async () => {
+    const redactSensitiveText = vi.fn((value: string) =>
+      value.replace('fixture-secret', '[redacted]')
+    );
+    const executor = new AgentTaskModelExecutor({
+      config: config as never,
+      harness: {
+        revision: vi.fn(async () => undefined),
+        openSession: vi.fn(async () => {
+          throw new Error('Provider rejected fixture-secret');
+        }),
+      } as never,
+      toolRegistry: new ToolRegistry(),
+      modelRuntime: {
+        candidateRoutesForRevision: vi.fn(),
+        getUsageStore: vi.fn(),
+        redactSensitiveText,
+      } as never,
+    });
+
+    await expect(executor.execute(executionContext(request()))).rejects.toMatchObject({
+      message: 'Provider rejected [redacted]',
+    });
+    expect(redactSensitiveText).toHaveBeenCalledWith('Provider rejected fixture-secret');
+  });
 
   it('rejects tools outside the available registry before opening a session', async () => {
     const executor = new AgentTaskModelExecutor({

@@ -2,6 +2,9 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import type { FinishReason, StreamChunk, TokenUsage } from '@deepseek-ai/dsh-llm';
 import type { FastifyPluginAsyncTypebox } from '@fastify/type-provider-typebox';
 import type { HarnessModelRoute, HarnessRuntime } from '../../harness/index.js';
+import type { VersionedModelRuntime } from '../../admin/model-runtime.js';
+import { markModelOutput, withModelRunContext } from '../../admin/usage-instrumentation.js';
+import { getSelectedModelCandidate } from '../../admin/model-dispatch.js';
 
 interface GenerateBody {
   prompt: string;
@@ -11,8 +14,9 @@ interface GenerateBody {
 
 export interface AiServiceRouteOptions {
   harness: HarnessRuntime;
-  decision: HarnessModelRoute;
-  timeoutMs: number;
+  modelRuntime?: VersionedModelRuntime;
+  decision?: HarnessModelRoute;
+  timeoutMs?: number;
 }
 
 const aiServiceRoutes: FastifyPluginAsyncTypebox<AiServiceRouteOptions> = async (
@@ -66,31 +70,63 @@ const aiServiceRoutes: FastifyPluginAsyncTypebox<AiServiceRouteOptions> = async 
       },
     },
     async (request, reply) => {
-      const route = routeOptions.decision;
+      const candidates = routeOptions.modelRuntime
+        ? await routeOptions.modelRuntime.activeCandidateRoutes('decision').catch(() => null)
+        : [];
+      const route = routeOptions.modelRuntime ? candidates?.[0] : routeOptions.decision;
+      if (!route) return reply.status(503).send({ error: 'AI model configuration is not ready' });
       try {
         let text = '';
         let usage: TokenUsage | undefined;
         let finish: FinishReason | undefined;
-        const chunks = routeOptions.harness.stream({
-          provider: route.provider,
-          model: route.model,
-          messages: [
-            createUserMessage({
-              content: [{ type: 'text', text: request.body.prompt }],
-              source: { kind: 'user' },
-            }),
-          ],
-          temperature: request.body.temperature ?? route.temperature,
-          maxTokens: request.body.maxTokens ?? route.maxTokens,
-          signal: AbortSignal.timeout(routeOptions.timeoutMs),
-        });
-        for await (const chunk of chunks) {
-          ({ text, usage, finish } = collectChunk(chunk, text, usage, finish));
+        let actualProvider = route.actualProvider ?? route.provider;
+        let actualModel = route.actualModel ?? route.model;
+        const consume = async () => {
+          const chunks = routeOptions.harness.stream({
+            provider: route.provider,
+            model: route.model,
+            messages: [
+              createUserMessage({
+                content: [{ type: 'text', text: request.body.prompt }],
+                source: { kind: 'user' },
+              }),
+            ],
+            temperature: request.body.temperature ?? route.temperature,
+            maxTokens: request.body.maxTokens ?? route.maxTokens,
+            signal: AbortSignal.timeout(route.timeoutMs ?? routeOptions.timeoutMs ?? 30_000),
+          });
+          for await (const chunk of chunks) {
+            const previous = text;
+            ({ text, usage, finish } = collectChunk(chunk, text, usage, finish));
+            if (text.length > previous.length) markModelOutput();
+          }
+          return getSelectedModelCandidate();
+        };
+        if (routeOptions.modelRuntime) {
+          const selectedCandidate = await withModelRunContext(
+            {
+              store: routeOptions.modelRuntime.getUsageStore(),
+              source: 'generate',
+              configRevision: route.revisionId,
+              maxRetries: route.maxRetries,
+              modelCandidates: (candidates ?? []).map((candidate) => ({
+                provider: candidate.provider,
+                model: candidate.model,
+                actualProvider: candidate.actualProvider,
+                actualModel: candidate.actualModel,
+              })),
+            },
+            consume
+          );
+          actualProvider = selectedCandidate?.actualProvider ?? actualProvider;
+          actualModel = selectedCandidate?.actualModel ?? actualModel;
+        } else {
+          await consume();
         }
         if (!finish || finish.kind === 'error' || finish.kind === 'aborted') {
           const detail =
             finish?.kind === 'error' || finish?.kind === 'aborted'
-              ? `${finish.failure.code}: ${finish.failure.message}`
+              ? finish.failure.code
               : 'model stream ended without a finish event';
           return reply.status(502).send({ error: `Text generation failed: ${detail}` });
         }
@@ -104,13 +140,18 @@ const aiServiceRoutes: FastifyPluginAsyncTypebox<AiServiceRouteOptions> = async 
               (usage?.cacheWriteTokens ?? 0),
             completionTokens: usage?.outputTokens ?? 0,
           },
-          model: `${route.provider}/${route.model}`,
+          model: `${actualProvider}/${actualModel}`,
         });
       } catch (error) {
-        const message = error instanceof Error ? error.message : 'Unknown text generation error';
+        const rawMessage = error instanceof Error ? error.message : 'Unknown text generation error';
+        const message = routeOptions.modelRuntime?.redactSensitiveText(rawMessage) ?? rawMessage;
         const unavailable = /NO_ADAPTER|MISSING_CREDENTIAL|AUTH|credential|adapter/iu.test(message);
         fastify.log.error(
-          { err: error, provider: route.provider, model: route.model },
+          {
+            provider: route.actualProvider ?? route.provider,
+            model: route.actualModel ?? route.model,
+            reason: unavailable ? 'configuration_unavailable' : 'provider_failed',
+          },
           'Harness text generation failed'
         );
         return reply.status(unavailable ? 503 : 502).send({

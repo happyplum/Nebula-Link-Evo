@@ -14,6 +14,30 @@ vi.mock('../services/logger.js', () => ({
 }));
 
 describe('ChatHandler', () => {
+  it('routes a Chat turn through its pinned configuration revision', async () => {
+    const fixture = createFixture({ dynamicConfig: true });
+    fixture.harness.revision.mockResolvedValueOnce(undefined).mockResolvedValue('revision-1');
+
+    await fixture.handler.handleChatSend(
+      'test',
+      { sessionId: 'session-1', message: 'hello' },
+      { runId: 'run-1', statusOwner: 'chat-handler' }
+    );
+
+    expect(fixture.configStore.pin).toHaveBeenCalledWith('chat', 'session-1');
+    expect(fixture.modelRuntime.routeForRevision).toHaveBeenCalledWith(7, 'test', 'decision');
+    expect(fixture.harness.openSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        route: {
+          provider: 'versioned-test',
+          model: 'decision-v7',
+          temperature: 0.4,
+          maxTokens: 700,
+        },
+      })
+    );
+  });
+
   it('flushes and projects a new turn before applying a durable pause checkpoint', async () => {
     const fixture = createFixture();
     fixture.harness.revision.mockResolvedValueOnce(undefined).mockResolvedValue('revision-1');
@@ -224,6 +248,7 @@ function createFixture(
   options: {
     abortController?: AbortController;
     followup?: () => Promise<void>;
+    dynamicConfig?: boolean;
   } = {}
 ) {
   const durableEvents = [{ seq: 0, type: 'user/message', time: 1, data: {} }] as never[];
@@ -298,9 +323,27 @@ function createFixture(
   const config = {
     settings: { temperature: 0, maxTokens: 100 },
   } as ResolvedConfig;
+  const configStore = {
+    pin: vi.fn(() => 7),
+    pinnedRevision: vi.fn(() => 7),
+    revision: vi.fn(() => ({ routes: { vision: ['vision/model'] } })),
+  };
+  const modelRuntime = {
+    routeForRevision: vi.fn(async () => ({
+      revisionId: 7,
+      provider: 'versioned-test',
+      model: 'decision-v7',
+      actualProvider: 'test',
+      actualModel: 'decision',
+      temperature: 0.4,
+      maxTokens: 700,
+    })),
+    candidateRoutesForRevision: vi.fn(async () => []),
+    getUsageStore: vi.fn(() => ({})),
+  };
   const handler = new ChatHandler(
     manager,
-    config,
+    options.dynamicConfig ? null : config,
     harness,
     projection,
     {} as SessionEventsDAO,
@@ -311,9 +354,22 @@ function createFixture(
       wait: vi.fn(async () => {}),
       complete: vi.fn(),
     } as unknown as HarnessRunScheduler,
-    vi.fn()
+    vi.fn(),
+    options.dynamicConfig ? (configStore as never) : undefined,
+    options.dynamicConfig ? (modelRuntime as never) : undefined
   );
-  return { handler, handle, harness, manager, projection, eventHub, controller, durableEvents };
+  return {
+    handler,
+    handle,
+    harness,
+    manager,
+    projection,
+    eventHub,
+    controller,
+    durableEvents,
+    configStore,
+    modelRuntime,
+  };
 }
 
 function session(id = 'session-1') {

@@ -70,7 +70,7 @@ describe('VisionToolProvider', () => {
       await tool.execute({ binding: { schema: 'binding' }, description: '提交按钮' })
     );
     expect(loader.load).toHaveBeenCalledWith({ schema: 'binding' }, undefined);
-    expect(analyzer.resolveTarget).toHaveBeenCalledWith(snapshot, '提交按钮');
+    expect(analyzer.resolveTarget).toHaveBeenCalledWith(snapshot, '提交按钮', undefined, undefined);
     expect(result).toMatchObject({
       ok: true,
       snapshot_id: 'snapshot-1',
@@ -125,7 +125,16 @@ describe('VisionToolProvider', () => {
     );
     await provider.initialize();
     const tool = requireTool(provider, 'vision.analyze_page');
-    await expect(tool.execute({ binding: {}, objective: '识别页面' })).resolves.toContain('登录页');
+    const controller = new AbortController();
+    await expect(
+      tool.execute({ binding: {}, objective: '识别页面' }, { abortSignal: controller.signal })
+    ).resolves.toContain('登录页');
+    expect(analyzer.analyzePage).toHaveBeenCalledWith(
+      snapshot,
+      '识别页面',
+      undefined,
+      controller.signal
+    );
 
     loader.load.mockRejectedValueOnce(new Error('hash mismatch'));
     const rejected = JSON.parse(await tool.execute({ binding: {} }));
@@ -178,7 +187,12 @@ describe('VisionToolProvider', () => {
     const resolve = requireTool(provider, 'vision.resolve_target');
 
     await analyze.execute({ binding: {} });
-    expect(analyzer.analyzePage).toHaveBeenCalledWith(snapshotWithoutLocators, undefined);
+    expect(analyzer.analyzePage).toHaveBeenCalledWith(
+      snapshotWithoutLocators,
+      undefined,
+      undefined,
+      undefined
+    );
     await expect(resolve.execute({ binding: {}, description: 'Missing' })).resolves.toContain(
       'VISION_TARGET_LOW_CONFIDENCE'
     );

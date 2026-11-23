@@ -19,6 +19,7 @@ export class AppService {
   private mcpTools: string[] = [];
   private toolRegistry: ToolRegistry | null = null;
   private readonly logger: Logger;
+  private managedRuntime?: () => { config: ResolvedConfig; registry: ProviderRegistry } | null;
 
   constructor(logger?: Logger) {
     this.logger = logger ?? createWorkerLogger('AppService');
@@ -66,7 +67,14 @@ export class AppService {
   }
 
   getConfig(): ResolvedConfig | null {
+    if (this.managedRuntime) return this.managedRuntime()?.config ?? null;
     return this.config;
+  }
+
+  setManagedRuntime(
+    getter: () => { config: ResolvedConfig; registry: ProviderRegistry } | null
+  ): void {
+    this.managedRuntime = getter;
   }
 
   getConfigPath(): string {
@@ -74,6 +82,7 @@ export class AppService {
   }
 
   getRegistry(): ProviderRegistry | null {
+    if (this.managedRuntime) return this.managedRuntime()?.registry ?? null;
     return this.registry;
   }
 
@@ -129,7 +138,16 @@ export class AppService {
 
   async shutdown(): Promise<void> {}
 
-  async testAIConnectivity(): Promise<{
+  async testAIConnectivity(
+    decisionProbe?: () => Promise<{
+      status: string;
+      provider?: string;
+      model?: string;
+      responseTime: number;
+      error?: string | null;
+      intro?: string;
+    }>
+  ): Promise<{
     readonly decision: {
       readonly status: string;
       readonly provider?: string;
@@ -148,8 +166,8 @@ export class AppService {
   }> {
     const startedAt = Date.now();
     const decisionStartedAt = Date.now();
-    const defaults = this.config?.defaults;
-    const registry = this.registry;
+    const defaults = this.getConfig()?.defaults;
+    const registry = this.getRegistry();
 
     let decision: {
       status: string;
@@ -159,7 +177,9 @@ export class AppService {
       error?: string | null;
       intro?: string;
     };
-    if (!defaults || !registry) {
+    if (decisionProbe) {
+      decision = await decisionProbe();
+    } else if (!defaults || !registry) {
       decision = {
         status: 'not_configured',
         responseTime: Date.now() - decisionStartedAt,

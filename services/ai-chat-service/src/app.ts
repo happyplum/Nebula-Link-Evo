@@ -26,11 +26,19 @@ import { AgentTaskModelExecutor } from './agent-tasks/executor.js';
 import { AgentTaskService } from './agent-tasks/service.js';
 import { isLoopbackHost } from './agent-tasks/capabilities.js';
 import { SkillRuntime } from './skills/runtime.js';
-import { loadRawConfig } from './config/loader.js';
+import { loadConfigTemplate, withRequiredGateway } from './config/loader.js';
+import { GatewayConfigStore } from './admin/config-store.js';
+import { CredentialVault } from './admin/credential-vault.js';
+import { GatewayUsageStore } from './admin/usage-store.js';
+import { LocalAdminGuard } from './admin/local-admin-guard.js';
+import { McpAdminService } from './admin/mcp-admin.js';
+import { VersionedModelRuntime } from './admin/model-runtime.js';
+import { adminRoutes } from './admin/routes.js';
+import { mcpAdminRoutes } from './plugins/api/admin-mcp.js';
+import { mapHarnessInfrastructure } from './harness/config-mapper.js';
 import {
   createHarnessRuntime,
   installGatewayToolBridge,
-  mapHarnessConfig,
   publicMcpToolName,
 } from './harness/index.js';
 import type { HarnessRuntime } from './harness/types.js';
@@ -76,6 +84,10 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   const sessionEventHub = new SessionEventHub();
   const connectivityGate = new ConnectivityGateService();
   let harness: HarnessRuntime | undefined;
+  let modelRuntime: VersionedModelRuntime | undefined;
+  let configStore: GatewayConfigStore | undefined;
+  let usageStore: GatewayUsageStore | undefined;
+  let mcpAdmin: McpAdminService | undefined;
   let conversationManager: ConversationManager | undefined;
   let chatHandler: ChatHandler | undefined;
   let deletionService: HarnessDeletionService | undefined;
@@ -111,8 +123,12 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     await toolRegistry?.shutdownAll();
     await localAppService.shutdown();
     await harness?.dispose();
+    await modelRuntime?.close();
     if (conversationManager) await conversationManager.close();
     else await database.close();
+    mcpAdmin?.close();
+    usageStore?.close();
+    configStore?.close();
   };
 
   app.addHook('onClose', async () => disposeResources());
@@ -130,30 +146,71 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     database.initialize(conversationsPath);
     sessionEventHub.bindPersistence(database.getSessionEventsDAO());
     runScheduler = new HarnessRunScheduler(database.connection());
-    await localAppService.initialize(options.configPath, serviceConfig.gatewayUrl);
-    const providerRegistry = localAppService.getRegistry();
-    const providerConfig = localAppService.getConfig();
-    if (!providerConfig || !providerRegistry) {
-      throw new Error('AI provider configuration is unavailable');
+    const credentialVault = new CredentialVault(join(dataDir, 'credentials'));
+    configStore = new GatewayConfigStore(dataDir, credentialVault);
+    const readDeploymentTemplate = () => {
+      const source = loadConfigTemplate(options.configPath);
+      if (!source.config) throw new Error(source.errors.join(', '));
+      return source.config;
+    };
+    await configStore.initialize(readDeploymentTemplate, options.configPath);
+    const deployment = await configStore.resolveDeploymentConfig().catch(() => null);
+    usageStore = new GatewayUsageStore(dataDir);
+    modelRuntime = new VersionedModelRuntime({
+      configStore,
+      credentialVault,
+      dataDir,
+      usageStore,
+      gatewayUrl: serviceConfig.gatewayUrl,
+    });
+    const models = modelRuntime;
+    app.get('/health', async () => ({
+      status: deployment ? 'ok' : 'degraded',
+      service: 'ai-chat-service',
+      version: SERVICE_VERSION,
+    }));
+    const guard = new LocalAdminGuard([
+      ...serviceConfig.corsOrigins,
+      'http://localhost:5173',
+      'http://127.0.0.1:5173',
+    ]);
+    const store = configStore;
+    await app.register(adminRoutes, {
+      prefix: '/api/v1/admin',
+      configStore,
+      credentialVault,
+      usageStore,
+      runtime: models,
+      appService: localAppService,
+      guard,
+      recoverDeployment: deployment
+        ? undefined
+        : () => store.recoverDeployment(readDeploymentTemplate),
+    });
+    if (!deployment) {
+      app.log.warn('部署快照无法读取，已启动本机配置恢复入口');
+      app.setNotFoundHandler((_request, reply) =>
+        reply.status(503).send({ error: '请在本机管理首页恢复部署配置并重启服务' })
+      );
+      return app;
     }
-    const providerKeys = Object.keys(providerConfig.providers).filter(
-      (key) => providerConfig.providers[key]?.enabled
+    const harnessConfig = mapHarnessInfrastructure(
+      withRequiredGateway(deployment, serviceConfig.gatewayUrl),
+      { dataDir }
     );
-    if (!testMode && options.skipPreflight !== true) {
-      await runPreflight(providerRegistry, providerKeys);
-    }
-
-    const rawLoad = loadRawConfig(
-      options.configPath ?? localAppService.getConfigPath(),
-      serviceConfig.gatewayUrl
-    );
-    if (!rawLoad.config) {
-      throw new Error(`Raw AI configuration is unavailable: ${rawLoad.errors.join(', ')}`);
-    }
-    const harnessConfig = mapHarnessConfig(rawLoad.config, { dataDir });
+    mcpAdmin = new McpAdminService(dataDir, credentialVault, {
+      activeServerNames: harnessConfig.mcp.map((entry) => entry.serverName),
+    });
+    const managedMcp = mcpAdmin.approvedServers();
+    const approvals = mcpAdmin;
     const packageRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
     harness = await (options.harnessFactory ?? createHarnessRuntime)({
       ...harnessConfig,
+      piAi: { providers: {} },
+      modelRuntime: models,
+      managedMcp,
+      onManagedMcpStartupResult: (serverName, active) =>
+        approvals.markStartupResult(serverName, active),
       trustedPlugins: {
         packageRoot,
         lockPath:
@@ -161,9 +218,19 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       },
     });
     requireProxyMcpTools(harness.transportToolNames());
+    localAppService.setManagedRuntime(() => models.effectiveSnapshot());
+    const bootSnapshot = models.effectiveSnapshot();
+    if (bootSnapshot && !testMode && options.skipPreflight !== true) {
+      const enabled = Object.entries(bootSnapshot.config.providers)
+        .filter(([, provider]) => provider.enabled)
+        .map(([id]) => id);
+      await runPreflight(bootSnapshot.registry, enabled).catch(() => {
+        app.log.warn('模型适配器预检失败，可在管理首页检查配置');
+      });
+    }
     localAppService.setHarnessMcpInventory(
-      harnessConfig.mcp.map((server) => server.serverName),
-      harness.transportToolNames()
+      [...harnessConfig.mcp.map((server) => server.serverName), ...harness.managedMcpServerNames()],
+      [...harness.transportToolNames(), ...harness.managedMcpToolNames()]
     );
 
     conversationManager = new ConversationManager(conversationsPath, database);
@@ -172,31 +239,18 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     await sessionController.initialize();
 
     toolRegistry = new ToolRegistry();
-    const visionDefaults = providerConfig.defaults.vision;
-    if (visionDefaults) {
-      const visionModel = await providerRegistry.resolve(
-        visionDefaults.provider,
-        visionDefaults.model
-      );
-      const { VisionAnalyzer, VisionSnapshotLoader } = await import('./vision/index.js');
-      const { VisionToolProvider } = await import('./tools/providers/vision-tool-provider.js');
-      const visionConfig = {
-        maxTokens: providerConfig.settings.maxTokens,
-        temperature: providerConfig.settings.temperature,
-        timeoutMs: providerConfig.settings.timeout,
-        maxRetries: providerConfig.settings.maxRetries,
-      };
-      toolRegistry.registerProvider(
-        new VisionToolProvider(
-          new VisionAnalyzer(visionModel, visionConfig),
-          new VisionSnapshotLoader({
-            gatewayUrl: serviceConfig.gatewayUrl,
-            mcpClient: harness,
-            attachments: harness.context.attachments,
-          })
-        )
-      );
-    }
+    const { VisionAnalyzer, VisionSnapshotLoader } = await import('./vision/index.js');
+    const { VisionToolProvider } = await import('./tools/providers/vision-tool-provider.js');
+    toolRegistry.registerProvider(
+      new VisionToolProvider(
+        new VisionAnalyzer((revisionId) => models.resolveVisionModel(revisionId)),
+        new VisionSnapshotLoader({
+          gatewayUrl: serviceConfig.gatewayUrl,
+          mcpClient: harness,
+          attachments: harness.context.attachments,
+        })
+      )
+    );
     await toolRegistry.initializeAll();
     const gatewayToolBridge = installGatewayToolBridge(harness.context, toolRegistry);
     disposeGatewayToolBridge = () => gatewayToolBridge.dispose();
@@ -208,7 +262,11 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         dataDir,
         conversationDb: database.connection(),
         agentTaskDb: agentTaskRepository.connection(),
-        configPath: rawLoad.configPath,
+        managementDatabases: {
+          'gateway-config.sqlite': configStore.connection(),
+          'model-usage.sqlite': usageStore.connection(),
+          'mcp-approvals.sqlite': mcpAdmin.connection(),
+        },
         inventoryFiles: [
           join(packageRoot, 'harness-bom.json'),
           join(packageRoot, 'trusted-harness-plugins.lock.json'),
@@ -247,7 +305,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       ...skillAvailableTools,
     ]);
     const agentTaskExecutor = new AgentTaskModelExecutor({
-      config: providerConfig,
+      config: bootSnapshot?.config ?? null,
+      modelRuntime: models,
+      configStore,
       harness,
       toolRegistry,
       mcpClient: harness,
@@ -258,7 +318,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       app.log,
       skillRuntime,
       runScheduler,
-      () => retention.admitNewRun()
+      () => retention.admitNewRun(),
+      configStore
     );
     const reconciledTaskCount = await agentTaskService.reconcileDurableHarness(harness);
     if (reconciledTaskCount > 0) {
@@ -275,14 +336,16 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     );
     chatHandler = new ChatHandler(
       conversationManager,
-      providerConfig,
+      bootSnapshot?.config ?? null,
       harness,
       projection,
       database.getSessionEventsDAO(),
       sessionEventHub,
       sessionController,
       runScheduler,
-      () => retention.admitNewRun()
+      () => retention.admitNewRun(),
+      configStore,
+      models
     );
     const recoveredProjectionCount = await chatHandler.recoverDurableProjections();
     if (recoveredProjectionCount > 0) {
@@ -310,20 +373,23 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     app.decorate('connectivityGate', connectivityGate);
     app.decorate('harnessRuntime', harness);
     app.decorate('harnessRunScheduler', runScheduler);
+    app.decorate('gatewayConfigStore', configStore);
+    app.decorate('versionedModelRuntime', models);
 
-    app.get('/health', async () => ({
-      status: 'ok',
-      service: 'ai-chat-service',
-      version: SERVICE_VERSION,
-    }));
     const aiRouteOptions = {
       harness,
-      decision: harnessConfig.decision,
-      timeoutMs: providerConfig.settings.timeout,
+      modelRuntime: models,
     };
     await app.register(aiServiceRoutes, { prefix: '/api/v1/ai', ...aiRouteOptions });
-    await app.register(chatRoutes, { prefix: '/api/v1/chat' });
-    await app.register(debugAiRoutes, { prefix: '/api/v1' });
+    const probeOptions = { configStore, runtime: models, usageStore };
+    await app.register(chatRoutes, { prefix: '/api/v1/chat', ...probeOptions, credentialVault });
+    await app.register(debugAiRoutes, { prefix: '/api/v1', ...probeOptions });
+    await app.register(mcpAdminRoutes, {
+      prefix: '/api/v1/admin/mcp',
+      service: mcpAdmin,
+      assertLocalAdmin: (request) =>
+        request.method === 'GET' ? guard.assertRead(request) : guard.assertWrite(request),
+    });
     await app.register(agentTaskRoutes, {
       prefix: '/api/v1',
       service: agentTaskService,

@@ -2,7 +2,7 @@
 
 ## Overview
 
-React 19 frontend for `/debug`. Dev server on `:5173`; production is a standalone build accessed directly.
+React 19 management and debugging frontend. Dev server on `:5173`; production is served under `/debug/` by the local same-origin management host.
 
 ## Commands
 
@@ -17,9 +17,9 @@ pnpm type-check   # tsc --noEmit
 
 | Area        | Path                  | Notes                                                                                   |
 | ----------- | --------------------- | --------------------------------------------------------------------------------------- |
-| Vite config | `vite.config.ts`      | base `/debug/`, dev proxies chat/AI→`:3001`、browser/debug→`:3000`, `@/` alias          |
+| Vite config | `vite.config.ts`      | base `/debug/`, admin/E2E/AI/browser same-origin proxies, `@/` alias                    |
 | App shell   | `src/app/`            | App.tsx, routes, layout                                                                 |
-| Features    | `src/features/`       | Feature-based architecture: layout, runtime, chat, playwright-control, config, liveview |
+| Features    | `src/features/`       | Feature-based architecture: admin, layout, runtime, chat, playwright-control, config, liveview |
 | Shared UI   | `src/shared/`         | Reusable components, hooks, utilities, testids                                          |
 | E2E         | `e2e/`                | Playwright specs, custom fixtures                                                       |
 | Styles      | `src/**/*.module.css` | CSS Modules for component styling                                                       |
@@ -39,9 +39,11 @@ pnpm type-check   # tsc --noEmit
 ## Runtime Model
 
 - **Dev**: Vite dev server (`:5173`), proxies canonical AI routes (`/api/v1/chat`, `/api/v1/ai`, `/api/v1/test-ai`, `/api/v1/config`) → `:3001`, browser/debug (`/api`, `/debug/api` incl. `/debug/api/stream`, `/mcp`) → `:3000`
-- **Prod**: Standalone build, accessed directly (not served by proxy-adapter)
-- Routes: `/` → DebugPage, `/chat` → ChatPage (via HashRouter)
+- **Prod**: `pnpm start` serves this build at `/debug/`; `/` redirects to `/debug/#/overview`, `/ai-e2e/` remains the E2E UI.
+- Routes: admin `/overview`, `/providers`, `/routing`, `/calls`, `/settings`; debug `/` → DebugPage, `/chat` → ChatPage (via HashRouter)
 - Modules use same-origin paths: `/api`, `/debug/api`
+- Management UI is a local single-user surface. Never put credential values in query strings, UI logs, or usage rows; API responses expose credential status/reference only. Usage views show token metadata and outcomes, not fees or request/response bodies.
+- Chat and call-history deep links carry `sessionId` in the hash route/query. Chat shows the session's pinned config revision and only offers switching to the published decision model in idle/completed/cancelled states; preserve the server's revision pinning contract.
 
 ## Architecture
 

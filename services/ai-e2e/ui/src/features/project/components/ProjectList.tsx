@@ -10,7 +10,7 @@ interface ProjectListProps {
 }
 
 export const ProjectList: React.FC<ProjectListProps> = ({ onCreateProject }) => {
-  const { data: projects, isLoading, error } = useProjects();
+  const { data: projects, isLoading, isError, refetch } = useProjects();
   const [isDialogOpen, setIsDialogOpen] = useState(false);
 
   const handleCreateClick = () => {
@@ -25,8 +25,15 @@ export const ProjectList: React.FC<ProjectListProps> = ({ onCreateProject }) => 
     return <div className="flex items-center justify-center py-8">加载中...</div>;
   }
 
-  if (error) {
-    return <div className="flex items-center justify-center py-8">加载失败: {(error as Error).message}</div>;
+  if (isError && projects === undefined) {
+    return (
+      <div className="flex flex-col items-center justify-center gap-3 py-8" role="alert">
+        <p className="text-sm text-status-error">项目数据加载失败，无法判断当前项目数量。</p>
+        <Button variant="secondary" onClick={() => void refetch()}>
+          重试
+        </Button>
+      </div>
+    );
   }
 
   return (

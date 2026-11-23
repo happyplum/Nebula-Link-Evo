@@ -26,6 +26,8 @@ import type {
   AgentStreamSnapshotV1,
 } from '@nebula-link-evo/shared/types/agent-stream';
 import { buildAgentTaskActivitySnapshot, projectAgentTaskEvent } from './activity-projector.js';
+import type { GatewayConfigStore } from '../admin/config-store.js';
+import { markToolCall } from '../admin/usage-instrumentation.js';
 
 export interface CreateAgentTaskOptions {
   idempotencyKey?: string;
@@ -42,6 +44,7 @@ export class AgentTaskService {
     {
       request: CreateAgentTaskRequest;
       browserSteps: ReadonlyMap<string, AgentTaskBrowserStep>;
+      configRevisionId?: number;
       skill?: AgentTaskSkillExecution;
       idempotencyKey?: string;
     }
@@ -64,7 +67,8 @@ export class AgentTaskService {
     private readonly logger: Pick<Logger, 'info' | 'warn' | 'error'>,
     private readonly skillRuntime?: SkillRuntime,
     private readonly runScheduler?: HarnessRunScheduler,
-    private readonly admitNewRun?: () => void
+    private readonly admitNewRun?: () => void,
+    private readonly configStore?: Pick<GatewayConfigStore, 'pin' | 'unpin' | 'activeOrNull'>
   ) {}
 
   recoverUnfinished(): number {
@@ -103,6 +107,9 @@ export class AgentTaskService {
       throw new AgentTaskError('dependency_unavailable', 'Skills runtime is unavailable', true);
     }
     const preparedSkill = this.skillRuntime?.prepareTask(validated.request);
+    if (this.configStore && !this.configStore.activeOrNull()) {
+      throw new AgentTaskError('dependency_unavailable', 'AI configuration is not ready', true);
+    }
     try {
       this.admitNewRun?.();
     } catch (error) {
@@ -113,6 +120,7 @@ export class AgentTaskService {
       );
     }
     const taskId = randomUUID();
+    let pinnedRevisionId: number | undefined;
     this.runScheduler?.enqueue({
       runId: taskId,
       ownerType: 'agent_task',
@@ -122,6 +130,7 @@ export class AgentTaskService {
     });
     let stored: ReturnType<AgentTaskRepository['createOrGetWithSkills']>;
     try {
+      pinnedRevisionId = this.configStore?.pin('task', taskId);
       stored = this.repository.createOrGetWithSkills(
         {
           taskId,
@@ -139,13 +148,18 @@ export class AgentTaskService {
       );
     } catch (error) {
       this.runScheduler?.cancel(taskId);
+      if (pinnedRevisionId !== undefined) this.configStore?.unpin('task', taskId);
       throw error;
     }
-    if (!stored.created) this.runScheduler?.cancel(taskId);
+    if (!stored.created) {
+      this.runScheduler?.cancel(taskId);
+      if (pinnedRevisionId !== undefined) this.configStore?.unpin('task', taskId);
+    }
     if (stored.created) {
       this.activeRequests.set(taskId, {
         request: validated.request,
         browserSteps: validated.browserSteps,
+        ...(pinnedRevisionId === undefined ? {} : { configRevisionId: pinnedRevisionId }),
         ...(preparedSkill ? { skill: preparedSkill.execution } : {}),
         ...(options.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : {}),
       });
@@ -288,6 +302,9 @@ export class AgentTaskService {
         taskId,
         request,
         browserSteps,
+        ...(activeRequest.configRevisionId === undefined
+          ? {}
+          : { configRevisionId: activeRequest.configRevisionId }),
         deadlineAt: Date.now() + request.budgets.maxDurationMs,
         signal: controller.signal,
         ...(skill ? { skill } : {}),
@@ -297,6 +314,9 @@ export class AgentTaskService {
             throw new AgentTaskError('conflict', 'Agent task is not at a runnable tool boundary');
           }
           this.toolCallsStarted.set(taskId, (this.toolCallsStarted.get(taskId) ?? 0) + 1);
+          // DSH tool callbacks can run outside the original ALS scope; use the
+          // session bridge so this side-effect boundary still reaches the task context.
+          markToolCall(`agent-task-${taskId}`);
         },
         shouldPause: () => this.controlActions.get(taskId) === 'pause',
         emitEvent: (type, payload) => {

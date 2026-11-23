@@ -10,6 +10,7 @@ export type ToolProviderStatus = 'initializing' | 'ready' | 'degraded' | 'disabl
 export interface GatewayToolExecutionContext {
   readonly toolCallId?: string;
   readonly abortSignal?: AbortSignal;
+  readonly sessionId?: string;
 }
 
 /**

@@ -6,12 +6,19 @@ import type { Config as PiAiConfig } from '@deepseek-ai/dsh-llm-pi-ai';
 import type { Config as DshMcpConfig, McpResult } from '@deepseek-ai/dsh-mcp-client';
 import type { SessionPersistenceRevision } from '@deepseek-ai/dsh-session-persistence';
 import type { NebulaGlmAdapterOptions } from './glm-adapter.js';
+import type { VersionedModelRuntime } from '../admin/model-runtime.js';
+import type { ApprovedManagedMcp } from '../admin/mcp-admin.js';
 
 export interface HarnessModelRoute {
   provider: string;
   model: string;
+  revisionId?: number;
+  actualProvider?: string;
+  actualModel?: string;
   temperature?: number;
   maxTokens?: number;
+  timeoutMs?: number;
+  maxRetries?: number;
 }
 
 export interface HarnessRuntimeConfig {
@@ -26,7 +33,11 @@ export interface HarnessRuntimeConfig {
   mcp: DshMcpConfig[];
 }
 
-export interface HarnessRuntimeOptions extends HarnessRuntimeConfig {
+export interface HarnessRuntimeOptions extends Omit<HarnessRuntimeConfig, 'decision'> {
+  decision?: HarnessModelRoute;
+  modelRuntime?: VersionedModelRuntime;
+  managedMcp?: readonly ApprovedManagedMcp[];
+  onManagedMcpStartupResult?: (serverName: string, active: boolean, reason?: string) => void;
   configure?: (ctx: Context) => void | Promise<void>;
   trustedPlugins?: {
     packageRoot: string;
@@ -69,6 +80,8 @@ export interface HarnessRuntime {
     options?: { signal?: AbortSignal; timeoutMs?: number }
   ): Promise<McpResult>;
   transportToolNames(): readonly string[];
+  managedMcpToolNames(): readonly string[];
+  managedMcpServerNames(): readonly string[];
   dispose(): Promise<void>;
 }
 

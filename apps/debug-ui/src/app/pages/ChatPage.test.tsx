@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AGENT_STREAM_SNAPSHOT_SCHEMA } from '@nebula-link-evo/shared/types/agent-stream';
 import ChatPage from './ChatPage.js';
@@ -12,7 +13,7 @@ import { useConfig } from '@/features/config/api/config.queries.js';
 vi.mock('@/features/chat/hooks/useChatStream.js', () => ({ useChatStream: vi.fn() }));
 vi.mock('@/shared/query/hooks.js', () => ({ useSessions: vi.fn() }));
 vi.mock('@/features/config/api/config.queries.js', () => ({ useConfig: vi.fn() }));
-vi.mock('@/shared/api/client.js', () => ({ apiClient: { post: vi.fn() } }));
+vi.mock('@/shared/api/client.js', () => ({ apiClient: { post: vi.fn(), patch: vi.fn() } }));
 vi.mock('@/shared/query/query-client.js', () => ({
   queryClient: { invalidateQueries: vi.fn() },
 }));
@@ -27,6 +28,14 @@ vi.mock('@/features/chat/components/index.js', () => ({
 }));
 
 const occurredAt = '2026-08-27T08:00:00.000Z';
+
+function renderChat(path = '/chat') {
+  return render(
+    <MemoryRouter initialEntries={[path]}>
+      <ChatPage />
+    </MemoryRouter>
+  );
+}
 
 function setStreamState(state: 'streaming' | 'paused' | 'failed') {
   useChatStore.getState().setActivitySnapshot('session-1', {
@@ -55,7 +64,7 @@ describe('ChatPage', () => {
     vi.mocked(useConfig).mockReturnValue({
       data: { decision: { provider: 'openai', model: 'gpt-test' } },
     } as unknown as ReturnType<typeof useConfig>);
-    vi.mocked(apiClient.post).mockResolvedValue({ id: 'session-2', title: '新会话' });
+    vi.mocked(apiClient.post).mockResolvedValue({ session: { id: 'session-2', title: '新会话' } });
     vi.mocked(queryClient.invalidateQueries).mockResolvedValue(undefined);
     vi.stubGlobal('EventSource', class EventSource {});
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 204 })));
@@ -69,7 +78,7 @@ describe('ChatPage', () => {
   });
 
   it('从查询结果归一化会话并仅启动 snapshot-first 活动流', async () => {
-    render(<ChatPage />);
+    renderChat();
 
     await waitFor(() => expect(useChatStore.getState().activeSessionId).toBe('session-1'));
     expect(useChatStream).toHaveBeenLastCalledWith({ sessionId: 'session-1', enabled: true });
@@ -84,15 +93,38 @@ describe('ChatPage', () => {
       reconnect,
       disconnect: vi.fn(),
     });
-    render(<ChatPage />);
+    renderChat();
     expect(screen.getByRole('status', { name: '活动连接状态' })).toHaveTextContent('正在恢复活动');
     fireEvent.click(screen.getByRole('button', { name: '立即重连' }));
     expect(reconnect).toHaveBeenCalledTimes(1);
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it('从调用记录选中关联会话，并显式切到已发布的模型', async () => {
+    vi.mocked(useSessions).mockReturnValue({
+      data: [
+        { id: 'other', title: '其他' },
+        { id: 'linked', title: '目标', configRevision: 3, status: 'idle' },
+      ],
+      isFetching: false,
+    } as unknown as ReturnType<typeof useSessions>);
+    vi.mocked(apiClient.patch).mockResolvedValue({ session: { id: 'linked', configRevision: 4 } });
+    renderChat('/chat?sessionId=linked');
+    expect(useChatStore.getState().activeSessionId).toBe('linked');
+    expect(screen.getByText('配置版本 3')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '查看模型调用' })).toHaveAttribute(
+      'href',
+      '/calls?sessionId=linked'
+    );
+    fireEvent.click(screen.getByRole('button', { name: '使用当前发布的决策模型' }));
+    expect(apiClient.patch).toHaveBeenCalledWith('/api/v1/chat/sessions/linked/models', {
+      decision: { provider: 'openai', model: 'gpt-test' },
+    });
+    expect(await screen.findByText('会话已切换到配置版本 4')).toBeInTheDocument();
+  });
+
   it('创建会话时使用决策模型配置并选中新会话', async () => {
-    render(<ChatPage />);
+    renderChat();
     fireEvent.click(screen.getByTitle('新建会话'));
 
     await waitFor(() =>
@@ -110,7 +142,7 @@ describe('ChatPage', () => {
     vi.mocked(useConfig).mockReturnValue({
       data: undefined,
     } as unknown as ReturnType<typeof useConfig>);
-    const { unmount } = render(<ChatPage />);
+    const { unmount } = renderChat();
     fireEvent.click(screen.getByTitle('新建会话'));
     expect(window.alert).toHaveBeenCalledWith('请先在配置中设置决策模型');
     expect(apiClient.post).not.toHaveBeenCalled();
@@ -120,13 +152,13 @@ describe('ChatPage', () => {
       data: { decision: { provider: 'openai', model: 'gpt-test' } },
     } as unknown as ReturnType<typeof useConfig>);
     vi.mocked(window.prompt).mockReturnValue(null);
-    render(<ChatPage />);
+    renderChat();
     fireEvent.click(screen.getByTitle('新建会话'));
     expect(apiClient.post).not.toHaveBeenCalled();
   });
 
   it('提供暂停、恢复、打断、取消和删除控制', async () => {
-    render(<ChatPage />);
+    renderChat();
     await waitFor(() => expect(useChatStore.getState().activeSessionId).toBe('session-1'));
     act(() => setStreamState('streaming'));
 
@@ -148,7 +180,7 @@ describe('ChatPage', () => {
 
   it('控制请求失败时保留可恢复界面且不遗留暂停反馈', async () => {
     vi.mocked(fetch).mockRejectedValue(new Error('network'));
-    render(<ChatPage />);
+    renderChat();
     await waitFor(() => expect(useChatStore.getState().activeSessionId).toBe('session-1'));
     act(() => setStreamState('streaming'));
     fireEvent.click(screen.getByRole('button', { name: /暂停/ }));

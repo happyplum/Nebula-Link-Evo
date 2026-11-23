@@ -42,6 +42,7 @@ export interface NebulaGlmAdapterOptions {
   retryPolicy: { mode: 'normal'; maxRetries: number };
   models: readonly NebulaGlmModel[];
   env?: Readonly<Record<string, string | undefined>>;
+  resolveApiKey?: () => string | undefined | Promise<string | undefined>;
   attachments?: () => AttachmentStore | undefined;
   fetch?: typeof globalThis.fetch;
 }
@@ -133,7 +134,9 @@ export class NebulaGlmLlmAdapter extends LlmAdapter {
       );
     }
 
-    const rawApiKey = this.env[this.options.apiKeyEnv]?.trim();
+    const rawApiKey = this.options.resolveApiKey
+      ? (await this.options.resolveApiKey())?.trim()
+      : this.env[this.options.apiKeyEnv]?.trim();
     if (!rawApiKey) {
       throw new LlmError(
         `GLM credential environment variable ${this.options.apiKeyEnv} is unavailable.`,

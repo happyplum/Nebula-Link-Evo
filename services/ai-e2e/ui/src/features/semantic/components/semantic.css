@@ -298,6 +298,28 @@
   align-items: center;
   gap: 8px;
 }
+.semantic-model-calls {
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+  border: 1px solid color-mix(in srgb, var(--sem-primary) 42%, var(--sem-border));
+  border-radius: 10px;
+  background: var(--sem-primary-soft);
+  color: var(--sem-primary);
+  padding: 0 12px;
+  font-size: 11px;
+  font-weight: 700;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.semantic-model-calls:hover {
+  border-color: var(--sem-primary);
+  filter: brightness(1.08);
+}
+.semantic-model-calls:focus-visible {
+  outline: 2px solid var(--sem-primary);
+  outline-offset: 2px;
+}
 .semantic-stream {
   display: inline-flex;
   min-height: 32px;

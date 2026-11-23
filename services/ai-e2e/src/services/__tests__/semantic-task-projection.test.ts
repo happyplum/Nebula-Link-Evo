@@ -28,6 +28,11 @@ describe('semantic task projection', () => {
       maxTokens: 24_000,
     });
     expect(projection.agentRequest.sideEffectAuthorization).toBeUndefined();
+    expect(projection.agentRequest.correlation).toMatchObject({
+      projectId: 'project-1',
+      businessVersionId: 'version-1',
+      runId: 'run-1',
+    });
     expect(projection.agentRequest.input.deployment).toEqual({
       environment: 'test',
       origin: 'https://example.test',
@@ -363,6 +368,7 @@ describe('semantic task projection', () => {
 function baseTodo(overrides: Partial<CoordinatorTodo> = {}): CoordinatorTodo {
   return {
     runId: 'run-1',
+    projectId: 'project-1',
     runLifecycle: 'running',
     runStateVersion: 2,
     businessVersionId: 'version-1',

@@ -9,6 +9,7 @@ import type {
   SemanticWorkspaceV1,
   ServiceCapabilitiesV1,
 } from '../contracts/semantic-control.js';
+import type { SemanticAttentionPageV1 } from '../contracts/semantic-attention.js';
 import { ServiceError } from './service-error.js';
 
 const MAX_EVENT_LOG_LIMIT = 500;
@@ -90,6 +91,16 @@ export class SemanticQueryService {
     return requireResult(this.repository.getRunSnapshot(runId), `Run '${runId}' not found`);
   }
 
+  listAttention(limit = 50, offset = 0): SemanticAttentionPageV1 {
+    const normalizedLimit = normalizePageLimit(limit);
+    const normalizedOffset = normalizePageOffset(offset);
+    return {
+      ...this.repository.listAttention(normalizedLimit, normalizedOffset),
+      limit: normalizedLimit,
+      offset: normalizedOffset,
+    };
+  }
+
   listAuthoringEvents(jobId: string, afterSeq?: number, limit?: number): SemanticEventV1[] {
     return requireResult(
       this.repository.listAuthoringEvents(
@@ -121,4 +132,12 @@ function normalizeAfterSeq(value?: number): number {
 function normalizeLimit(value?: number): number {
   if (!Number.isInteger(value) || value === undefined) return 100;
   return Math.min(Math.max(value, 1), MAX_EVENT_LOG_LIMIT);
+}
+
+function normalizePageLimit(value: number): number {
+  return Math.min(Math.max(Math.trunc(value), 1), 100);
+}
+
+function normalizePageOffset(value: number): number {
+  return Math.max(Math.trunc(value), 0);
 }

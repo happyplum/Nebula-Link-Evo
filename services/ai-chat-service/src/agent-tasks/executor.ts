@@ -18,6 +18,14 @@ import type { AgentTaskToolCallSummary } from '@nebula-link-evo/shared/types/age
 import type { AgentTaskExecutionContext, AgentTaskExecutionResult } from './types.js';
 import type { PendingHarnessResultRecord } from './repository.js';
 import { validateResponseValue } from './validation.js';
+import type { GatewayConfigStore } from '../admin/config-store.js';
+import type { VersionedModelRuntime } from '../admin/model-runtime.js';
+import {
+  bindModelRunContext,
+  createModelRunContext,
+  markToolCall,
+  withModelRunContext,
+} from '../admin/usage-instrumentation.js';
 
 const SUBMIT_RESULT_TOOL = 'submit_result';
 
@@ -28,10 +36,15 @@ interface PendingResult {
 }
 
 export interface AgentTaskModelExecutorOptions {
-  config: ResolvedConfig;
+  config: ResolvedConfig | null;
   harness: HarnessRuntime;
   toolRegistry: ToolRegistry;
   mcpClient?: HarnessMcpCaller;
+  configStore?: Pick<GatewayConfigStore, 'revision'>;
+  modelRuntime?: Pick<
+    VersionedModelRuntime,
+    'candidateRoutesForRevision' | 'getUsageStore' | 'redactSensitiveText'
+  >;
 }
 
 /** Scoped Agent Task adapter over the shared durable DSH loop. */
@@ -41,7 +54,53 @@ export class AgentTaskModelExecutor {
   async execute(context: AgentTaskExecutionContext): Promise<AgentTaskExecutionResult> {
     const request = context.request;
     const budgets = context.skill?.effectiveBudgets ?? request.budgets;
-    const allowedTools = context.skill?.effectiveToolAllow ?? request.toolPolicy.allow;
+    const configRevisionId = context.configRevisionId;
+    const revision =
+      configRevisionId === undefined
+        ? null
+        : (this.options.configStore?.revision(configRevisionId) ?? null);
+    if (configRevisionId !== undefined && !revision) {
+      throw new AgentTaskError(
+        'dependency_unavailable',
+        'Pinned model configuration is unavailable',
+        true
+      );
+    }
+    const decisionCandidates =
+      revision && this.options.modelRuntime
+        ? await this.options.modelRuntime.candidateRoutesForRevision(revision.id, 'decision')
+        : [];
+    if (revision && decisionCandidates.length === 0) {
+      throw new AgentTaskError(
+        'dependency_unavailable',
+        'Pinned decision model route is unavailable',
+        true
+      );
+    }
+    const decisionRoute =
+      decisionCandidates[0] ??
+      (this.options.config
+        ? {
+            provider: this.options.config.defaults.decision.provider,
+            model: this.options.config.defaults.decision.model,
+            temperature: this.options.config.settings.temperature,
+            maxTokens: this.options.config.settings.maxTokens,
+          }
+        : null);
+    if (!decisionRoute) {
+      throw new AgentTaskError(
+        'dependency_unavailable',
+        'AI model configuration is not ready',
+        true
+      );
+    }
+    const maxConfiguredTokens =
+      decisionRoute.maxTokens ?? this.options.config?.settings.maxTokens ?? 1_000;
+    const visionAvailable =
+      configRevisionId === undefined || (revision !== null && revision.routes.vision.length > 0);
+    const allowedTools = (context.skill?.effectiveToolAllow ?? request.toolPolicy.allow).filter(
+      (name) => visionAvailable || !name.startsWith('vision.')
+    );
     const summaries: AgentTaskToolCallSummary[] = [];
     const pending: { value?: PendingResult } = {};
     let productToolCalls = 0;
@@ -69,13 +128,15 @@ export class AgentTaskModelExecutor {
       handle = await this.options.harness.openSession({
         sessionId,
         route: {
-          provider: this.options.config.defaults.decision.provider,
-          model: this.options.config.defaults.decision.model,
-          temperature: this.options.config.settings.temperature,
-          maxTokens: Math.min(
-            budgets.maxTokens ?? this.options.config.settings.maxTokens,
-            this.options.config.settings.maxTokens
-          ),
+          provider: decisionRoute.provider,
+          model: decisionRoute.model,
+          temperature: decisionRoute.temperature,
+          maxTokens: Math.min(budgets.maxTokens ?? maxConfiguredTokens, maxConfiguredTokens),
+          ...(configRevisionId === undefined ? {} : { revisionId: configRevisionId }),
+          ...('actualProvider' in decisionRoute
+            ? { actualProvider: decisionRoute.actualProvider }
+            : {}),
+          ...('actualModel' in decisionRoute ? { actualModel: decisionRoute.actualModel } : {}),
         },
         resume: existingRevision !== undefined,
         signal: context.signal,
@@ -86,7 +147,9 @@ export class AgentTaskModelExecutor {
             tools,
             request.responseSchema,
             budgets.maxModelTurns,
-            pending
+            pending,
+            maxConfiguredTokens,
+            String(sessionId)
           ),
       });
       const abort = (): void => handle?.cancel('timeout');
@@ -95,7 +158,45 @@ export class AgentTaskModelExecutor {
         const prompt = existingRevision
           ? '继续已持久化的任务；只在满足响应 Schema 后调用 submit_result。'
           : stableStringify(request.input);
-        await handle.followup(prompt);
+        const correlation = request.correlation ?? {};
+        const openedHandle = handle;
+        if (!openedHandle)
+          throw new AgentTaskError('execution_failed', 'Harness session did not open');
+        const followup = () => openedHandle.followup(prompt);
+        if (this.options.modelRuntime && configRevisionId !== undefined) {
+          const modelContext = createModelRunContext({
+            store: this.options.modelRuntime.getUsageStore(),
+            source: 'agent_task',
+            configRevision: configRevisionId,
+            taskId: context.taskId,
+            preferredCandidateIndex: 0,
+            maxRetries: decisionRoute.maxRetries,
+            ...(typeof correlation.projectId === 'string'
+              ? { projectId: correlation.projectId }
+              : {}),
+            ...(typeof correlation.businessVersionId === 'string'
+              ? { businessVersionId: correlation.businessVersionId }
+              : {}),
+            ...(typeof correlation.authoringJobId === 'string'
+              ? { authoringJobId: correlation.authoringJobId }
+              : {}),
+            ...(typeof correlation.runId === 'string' ? { runId: correlation.runId } : {}),
+            modelCandidates: decisionCandidates.map((candidate) => ({
+              provider: candidate.provider,
+              model: candidate.model,
+              actualProvider: candidate.actualProvider,
+              actualModel: candidate.actualModel,
+            })),
+          });
+          const unbind = bindModelRunContext(String(sessionId), modelContext);
+          try {
+            await withModelRunContext(modelContext, followup);
+          } finally {
+            unbind();
+          }
+        } else {
+          await followup();
+        }
       } finally {
         context.signal.removeEventListener('abort', abort);
       }
@@ -155,7 +256,23 @@ export class AgentTaskModelExecutor {
         },
       };
     } catch (error) {
-      const taskError = toAgentTaskError(error);
+      const originalTaskError = toAgentTaskError(error);
+      const safeMessage =
+        this.options.modelRuntime?.redactSensitiveText(originalTaskError.message) ??
+        originalTaskError.message;
+      const taskError =
+        safeMessage === originalTaskError.message
+          ? originalTaskError
+          : new AgentTaskError(
+              originalTaskError.code,
+              safeMessage,
+              originalTaskError.retryable,
+              originalTaskError.details,
+              { cause: originalTaskError }
+            );
+      if (originalTaskError.executionTrace) {
+        taskError.withExecutionTrace(originalTaskError.executionTrace);
+      }
       if (context.skill) {
         context.emitEvent('agent_task.skill_failure', {
           skillId: context.skill.skillId,
@@ -183,7 +300,9 @@ export class AgentTaskModelExecutor {
     tools: readonly GatewayTool[],
     responseSchema: Record<string, unknown>,
     maxModelTurns: number,
-    pending: { value?: PendingResult }
+    pending: { value?: PendingResult },
+    maxConfiguredTokens: number,
+    sessionId: string
   ): void {
     const inherited = agentCtx.tools.schemas().map((tool) => tool.name);
     if (inherited.length > 0) agentCtx.tools.restrict({ deny: inherited });
@@ -209,6 +328,7 @@ export class AgentTaskModelExecutor {
     }
     agentCtx.tools.register(
       submitResultDefinition(responseSchema, (callId, output) => {
+        markToolCall(String(sessionId));
         const hash = sha256(stableStringify(output));
         context.persistPendingResult(callId, hash, output);
         pending.value = { callId, hash, output };
@@ -244,10 +364,10 @@ export class AgentTaskModelExecutor {
       const totalBudget =
         context.skill?.effectiveBudgets.maxTokens ??
         context.request.budgets.maxTokens ??
-        this.options.config.settings.maxTokens;
+        maxConfiguredTokens;
       const requestedOutput = Math.min(
-        requestConfig.maxTokens ?? this.options.config.settings.maxTokens,
-        this.options.config.settings.maxTokens
+        requestConfig.maxTokens ?? maxConfiguredTokens,
+        maxConfiguredTokens
       );
       const estimatedInput = estimateInputTokens({
         messages: payload.agent.session.deriveMessages(),

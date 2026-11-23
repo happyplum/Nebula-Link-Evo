@@ -24,6 +24,7 @@ export interface CoordinatorBrowserJob {
 
 export interface CoordinatorTodo {
   runId: string;
+  projectId: string;
   runLifecycle: string;
   runStateVersion: number;
   businessVersionId: string;
@@ -77,6 +78,7 @@ export interface ExternalLink {
 
 export interface CoordinatorAuthoringTask {
   jobId: string;
+  projectId: string;
   jobLifecycle: string;
   businessVersionId: string;
   browserJobId: string;
@@ -197,7 +199,8 @@ export class SemanticCoordinatorRepository {
   getReadyTodo(jobId: string): CoordinatorTodo | null {
     const row = this.db
       .prepare(
-        `SELECT runs.id AS run_id, runs.lifecycle AS run_lifecycle,
+        `SELECT runs.id AS run_id, runs.project_id,
+                runs.lifecycle AS run_lifecycle,
                 runs.state_version AS run_state_version,
                 runs.business_version_id, runs.deployment_revision_id,
                 runs.browser_job_id, runs.browser_session_id,
@@ -233,7 +236,8 @@ export class SemanticCoordinatorRepository {
   getTodoForPageTask(pageTaskId: string): CoordinatorTodo | null {
     const row = this.db
       .prepare(
-        `SELECT runs.id AS run_id, runs.lifecycle AS run_lifecycle,
+        `SELECT runs.id AS run_id, runs.project_id,
+                runs.lifecycle AS run_lifecycle,
                 runs.state_version AS run_state_version,
                 runs.business_version_id, runs.deployment_revision_id,
                 runs.browser_job_id, runs.browser_session_id,
@@ -291,7 +295,8 @@ export class SemanticCoordinatorRepository {
   getAuthoringTask(jobId: string, state: 'ready' | 'running'): CoordinatorAuthoringTask | null {
     const row = this.db
       .prepare(
-        `SELECT jobs.id AS job_id, jobs.lifecycle AS job_lifecycle,
+        `SELECT jobs.id AS job_id, jobs.project_id,
+                jobs.lifecycle AS job_lifecycle,
                 jobs.business_version_id, jobs.browser_job_id,
                 browser.browser_session_id,
                 tasks.id AS task_id, tasks.task_key, tasks.type, tasks.state,
@@ -308,6 +313,7 @@ export class SemanticCoordinatorRepository {
     if (!row) return null;
     return {
       jobId: String(row.job_id),
+      projectId: String(row.project_id),
       jobLifecycle: String(row.job_lifecycle),
       businessVersionId: String(row.business_version_id),
       browserJobId: String(row.browser_job_id),
@@ -457,6 +463,7 @@ function mapBrowserJob(row: DbRow): CoordinatorBrowserJob {
 function mapCoordinatorTodo(row: DbRow): CoordinatorTodo {
   return {
     runId: String(row.run_id),
+    projectId: String(row.project_id),
     runLifecycle: String(row.run_lifecycle),
     runStateVersion: Number(row.run_state_version),
     businessVersionId: String(row.business_version_id),

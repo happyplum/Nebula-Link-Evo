@@ -275,6 +275,38 @@ describe('ConversationJobQueue', () => {
     expect(f.queue.getStatus(id)?.status).toBe('cancelled');
     expect(execute).not.toHaveBeenCalled();
   });
+
+  it('serializes model changes with message enqueue for the same session', async () => {
+    const f = createFixture();
+    let releaseUpdate = (): void => {};
+    let updateEntered = (): void => {};
+    const entered = new Promise<void>((resolve) => {
+      updateEntered = resolve;
+    });
+    const update = f.queue.withSessionIdle('normal-session', async () => {
+      updateEntered();
+      await new Promise<void>((resolve) => {
+        releaseUpdate = resolve;
+      });
+      return 'updated';
+    });
+    await entered;
+
+    let enqueueSettled = false;
+    const enqueue = f.queue
+      .enqueue({ sessionId: 'normal-session', execute: async () => {} })
+      .finally(() => {
+        enqueueSettled = true;
+      });
+    await Promise.resolve();
+    expect(enqueueSettled).toBe(false);
+
+    releaseUpdate();
+    await expect(update).resolves.toEqual({ busy: false, value: 'updated' });
+    const jobId = await enqueue;
+    expect(f.queue.getStatus(jobId)).toMatchObject({ sessionId: 'normal-session' });
+    await f.queue.close();
+  });
 });
 
 function createFixture(options: { wait?: () => Promise<void> } = {}) {

@@ -13,6 +13,8 @@ import { MAX_SCREENSHOT_SIZE_BYTES } from '@nebula-link-evo/shared';
 import { validateProviderModel } from '../../config/validator.js';
 import { AgentStateSchema, SessionStatusSchema } from './chat-runtime-state.js';
 import type { HarnessDeletionService } from '../../harness/deletion-service.js';
+import type { GatewayConfigStore } from '../../admin/config-store.js';
+import type { VersionedModelRuntime } from '../../admin/model-runtime.js';
 
 // Schemas
 const SessionResponseSchema = Type.Object({
@@ -24,6 +26,7 @@ const SessionResponseSchema = Type.Object({
   message_count: Type.Number(),
   provider: Type.String(),
   model: Type.String(),
+  configRevision: Type.Optional(Type.Integer({ minimum: 1 })),
   status: Type.Optional(SessionStatusSchema),
   jobId: Type.Optional(Type.String()),
   agentState: Type.Optional(AgentStateSchema),
@@ -74,6 +77,17 @@ const sessionRoutes: FastifyPluginAsyncTypebox = async (fastify) => {
   const jobQueue = (fastify as typeof fastify & { jobQueue: ConversationJobQueue }).jobQueue;
   const deletionService = (fastify as typeof fastify & { deletionService: HarnessDeletionService })
     .deletionService;
+  const gatewayConfigStore = (
+    fastify as typeof fastify & {
+      gatewayConfigStore?: GatewayConfigStore;
+      versionedModelRuntime?: Pick<VersionedModelRuntime, 'routeForRevision'>;
+    }
+  ).gatewayConfigStore;
+  const modelRuntime = (
+    fastify as typeof fastify & {
+      versionedModelRuntime?: Pick<VersionedModelRuntime, 'routeForRevision'>;
+    }
+  ).versionedModelRuntime;
 
   // POST / - Create a new session
   fastify.post<{ Body: Static<typeof CreateSessionBodySchema> }>(
@@ -87,6 +101,7 @@ const sessionRoutes: FastifyPluginAsyncTypebox = async (fastify) => {
           201: CreateSessionResponseSchema,
           400: ErrorResponseSchema,
           500: ErrorResponseSchema,
+          503: ErrorResponseSchema,
         },
       },
       schemaErrorFormatter: (errors, dataVar) => {
@@ -106,27 +121,38 @@ const sessionRoutes: FastifyPluginAsyncTypebox = async (fastify) => {
     async (request, reply) => {
       try {
         const { title = '新会话', provider, model } = request.body || {};
-        const config = fastify.appService.getConfig();
-        if (config === null) {
-          reply.status(500);
-          return { error: 'Server configuration unavailable' };
-        }
-        const result = validateProviderModel(config, provider, model);
-        if (!result.valid) {
-          reply.status(400);
-          return { error: result.errors.join('; ') };
-        }
-
-        // Check provider availability after config validation passes
-        const registry = fastify.appService.getRegistry();
-        if (registry && !registry.isAvailable(provider)) {
-          const errorDetail = registry.getAvailabilityError(provider);
-          throw new ServiceUnavailableError(
-            `Provider '${provider}' is currently unavailable${errorDetail ? `: ${errorDetail}` : ''}`
-          );
-        }
-
         const sessionId = randomUUID();
+        const activeConfig = gatewayConfigStore?.active();
+        if (gatewayConfigStore && !activeConfig) {
+          reply.status(503);
+          return { error: 'Active model configuration is unavailable' };
+        }
+        if (gatewayConfigStore && !modelRuntime) {
+          reply.status(503);
+          return { error: 'Versioned model runtime is unavailable' };
+        }
+        if (activeConfig && modelRuntime) {
+          await modelRuntime.routeForRevision(activeConfig.id, provider, model);
+        } else {
+          const config = fastify.appService.getConfig();
+          if (config === null) {
+            reply.status(500);
+            return { error: 'Server configuration unavailable' };
+          }
+          const result = validateProviderModel(config, provider, model);
+          if (!result.valid) {
+            reply.status(400);
+            return { error: result.errors.join('; ') };
+          }
+
+          const registry = fastify.appService.getRegistry();
+          if (registry && !registry.isAvailable(provider)) {
+            const errorDetail = registry.getAvailabilityError(provider);
+            throw new ServiceUnavailableError(
+              `Provider '${provider}' is currently unavailable${errorDetail ? `: ${errorDetail}` : ''}`
+            );
+          }
+        }
 
         const session = conversationManager.createSession({
           id: sessionId,
@@ -134,6 +160,16 @@ const sessionRoutes: FastifyPluginAsyncTypebox = async (fastify) => {
           provider,
           model,
         });
+
+        let configRevision: number | undefined;
+        try {
+          configRevision = gatewayConfigStore
+            ? gatewayConfigStore.pin('chat', session.id, activeConfig?.id)
+            : undefined;
+        } catch (error) {
+          conversationManager.deleteSession(session.id);
+          throw error;
+        }
 
         await conversationManager.createSessionState({
           sessionId: session.id,
@@ -145,6 +181,7 @@ const sessionRoutes: FastifyPluginAsyncTypebox = async (fastify) => {
           success: true,
           session: {
             ...session,
+            ...(configRevision === undefined ? {} : { configRevision }),
             status: 'idle',
           },
         };
@@ -191,6 +228,9 @@ const sessionRoutes: FastifyPluginAsyncTypebox = async (fastify) => {
               status: runtimeState.status,
               jobId: runtimeState.jobId,
               agentState: runtimeState.agentState,
+              ...(gatewayConfigStore
+                ? optionalSessionRevision(gatewayConfigStore, session.id)
+                : {}),
             };
           })
         );
@@ -238,6 +278,7 @@ const sessionRoutes: FastifyPluginAsyncTypebox = async (fastify) => {
           status: runtimeState.status,
           jobId: runtimeState.jobId,
           agentState: runtimeState.agentState,
+          ...(gatewayConfigStore ? optionalSessionRevision(gatewayConfigStore, session.id) : {}),
         };
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : String(error);
@@ -262,6 +303,8 @@ const sessionRoutes: FastifyPluginAsyncTypebox = async (fastify) => {
           200: UpdateModelsResponseSchema,
           400: ErrorResponseSchema,
           404: ErrorResponseSchema,
+          409: ErrorResponseSchema,
+          503: ErrorResponseSchema,
         },
       },
     },
@@ -284,45 +327,86 @@ const sessionRoutes: FastifyPluginAsyncTypebox = async (fastify) => {
       }
 
       try {
-        const session = conversationManager.getSession(sessionId);
-        if (!session) {
-          reply.status(404);
-          return { error: `Session ${sessionId} not found` };
-        }
+        const change = await jobQueue.withSessionIdle(sessionId, async () => {
+          const session = conversationManager.getSession(sessionId);
+          if (!session) return { status: 404, body: { error: `Session ${sessionId} not found` } };
 
-        const registry = fastify.appService.getRegistry();
-        if (!registry) {
-          reply.status(500);
-          return { error: 'Provider registry unavailable' };
-        }
+          const state = await fastify.chatSessionController.getStatus(sessionId);
+          if (!['idle', 'completed', 'cancelled'].includes(state.status)) {
+            return {
+              status: 409,
+              body: { error: 'Finish or cancel the current chat work before changing its model' },
+            };
+          }
 
-        // Validate decision provider
-        const decisionProvider = decision?.provider;
-        if (decisionProvider && !registry.listProviders().includes(decisionProvider)) {
-          reply.status(400);
-          return { error: `Unknown decision provider: '${decisionProvider}'` };
-        }
+          const decisionProvider = decision?.provider;
+          const activeConfig = gatewayConfigStore?.active();
+          if (gatewayConfigStore && !activeConfig) {
+            return { status: 503, body: { error: 'Active model configuration is unavailable' } };
+          }
+          const nextProvider = decisionProvider ?? session.provider;
+          const nextModel = decision?.model ?? session.model;
+          if (gatewayConfigStore && !modelRuntime) {
+            return { status: 503, body: { error: 'Versioned model runtime is unavailable' } };
+          }
+          if (activeConfig && modelRuntime) {
+            await modelRuntime.routeForRevision(activeConfig.id, nextProvider, nextModel);
+          } else {
+            const registry = fastify.appService.getRegistry();
+            if (!registry) return { status: 500, body: { error: 'Provider registry unavailable' } };
+            if (decisionProvider && !registry.listProviders().includes(decisionProvider)) {
+              return {
+                status: 400,
+                body: { error: `Unknown decision provider: '${decisionProvider}'` },
+              };
+            }
+            if (decisionProvider && !registry.isAvailable(decisionProvider)) {
+              const errorDetail = registry.getAvailabilityError(decisionProvider);
+              return {
+                status: 503,
+                body: {
+                  error: `Decision provider '${decisionProvider}' is currently unavailable${errorDetail ? `: ${errorDetail}` : ''}`,
+                },
+              };
+            }
+          }
 
-        // Check decision provider availability
-        if (decisionProvider && !registry.isAvailable(decisionProvider)) {
-          const errorDetail = registry.getAvailabilityError(decisionProvider);
-          reply.status(503);
+          const updateParams: import('../../conversation/types.js').UpdateSessionParams = {};
+          if (decision?.provider) updateParams.provider = decision.provider;
+          if (decision?.model) updateParams.model = decision.model;
+
+          const updated = conversationManager.updateSession(sessionId, updateParams);
+          if (!updated) return { status: 404, body: { error: `Session ${sessionId} not found` } };
+
+          if (gatewayConfigStore && activeConfig) {
+            try {
+              gatewayConfigStore.repin('chat', sessionId, activeConfig.id);
+            } catch (error) {
+              conversationManager.updateSession(sessionId, {
+                provider: session.provider,
+                model: session.model,
+              });
+              throw error;
+            }
+          }
           return {
-            error: `Decision provider '${decisionProvider}' is currently unavailable${errorDetail ? `: ${errorDetail}` : ''}`,
+            status: 200,
+            body: {
+              session: {
+                ...updated,
+                ...(gatewayConfigStore
+                  ? optionalSessionRevision(gatewayConfigStore, sessionId)
+                  : {}),
+              },
+            },
           };
+        });
+        if (change.busy) {
+          reply.status(409);
+          return { error: 'Finish or cancel the current chat work before changing its model' };
         }
-
-        const updateParams: import('../../conversation/types.js').UpdateSessionParams = {};
-        if (decision?.provider) updateParams.provider = decision.provider;
-        if (decision?.model) updateParams.model = decision.model;
-
-        const updated = conversationManager.updateSession(sessionId, updateParams);
-        if (!updated) {
-          reply.status(404);
-          return { error: `Session ${sessionId} not found` };
-        }
-
-        return { session: updated };
+        reply.status(change.value.status);
+        return change.value.body;
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : String(error);
         request.log.error({ error: errorMessage, sessionId }, 'Failed to update session models');
@@ -458,16 +542,34 @@ const sessionRoutes: FastifyPluginAsyncTypebox = async (fastify) => {
           }
         }
 
-        // Fail-close gate: Check connectivity before allowing new messages
-        if (fastify.connectivityGate.isConnectivityFailed()) {
-          reply.status(503);
-          return { error: 'Connectivity test required' };
-        }
-
         const session = conversationManager.getSession(sessionId);
         if (!session) {
           reply.status(404);
           return { error: `Session ${sessionId} not found` };
+        }
+
+        // A failed probe only gates work using that exact pinned model revision.
+        let configRevision: number | undefined;
+        try {
+          configRevision = gatewayConfigStore?.pin('chat', sessionId);
+        } catch {
+          reply.status(503);
+          return { error: 'AI configuration is unavailable; repair it in the admin interface' };
+        }
+        const pinnedConfig = configRevision ? gatewayConfigStore?.revision(configRevision) : null;
+        const providerConfig = pinnedConfig?.config.providers[session.provider];
+        const origin = getHttpOrigin(providerConfig?.baseUrl);
+        if (
+          configRevision &&
+          fastify.connectivityGate.isConnectivityFailed({
+            revisionId: configRevision,
+            provider: session.provider,
+            model: session.model,
+            origin,
+          })
+        ) {
+          reply.status(503);
+          return { error: 'Connectivity test required' };
         }
 
         let messageId: string;
@@ -534,6 +636,23 @@ const sessionRoutes: FastifyPluginAsyncTypebox = async (fastify) => {
     }
   );
 };
+
+function optionalSessionRevision(
+  configStore: GatewayConfigStore,
+  sessionId: string
+): { configRevision?: number } {
+  if (!configStore.activeOrNull() && configStore.pinnedRevision('chat', sessionId) === null)
+    return {};
+  return { configRevision: configStore.pin('chat', sessionId) };
+}
+
+function getHttpOrigin(baseUrl: string | undefined): string {
+  try {
+    return new URL(baseUrl ?? '').origin;
+  } catch {
+    return '';
+  }
+}
 
 export default sessionRoutes;
 

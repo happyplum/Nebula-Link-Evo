@@ -1,45 +1,22 @@
 @echo off
 setlocal EnableDelayedExpansion
 
-cd /d "%~dp0"
+cd /d "%~dp0..\.."
 
-REM Check if port is already in use
-echo [INFO] Checking if port 5173 is available...
-netstat -ano | findstr ":5173.*LISTENING" >nul 2>&1
-if not errorlevel 1 (
-    echo [ERROR] Port 5173 is already in use!
-    echo         Run stop.bat to stop the existing service.
-    exit /b 1
-)
-echo [OK] Port 5173 is available.
+if "%MANAGEMENT_UI_PORT%"=="" set "MANAGEMENT_UI_PORT=5173"
 
-echo.
-echo [INFO] Starting Debug UI dev server...
-start "Debug UI" cmd /c "pnpm dev"
-
-echo.
-echo [INFO] Waiting for Debug UI to start...
-set /a wait_count=0
-:wait_loop
-if !wait_count! geq 15 goto timeout
-ping -n 2 127.0.0.1 >nul
-netstat -ano | findstr ":5173.*LISTENING" >nul 2>&1
-if errorlevel 1 (
-    set /a wait_count+=1
-    goto wait_loop
+if not "%NEBULA_UI_DEPS_READY%"=="1" (
+    echo [INFO] Building Debug UI dependencies...
+    cmd /c "pnpm --filter @nebula-link-evo/agent-activity-ui... --filter @nebula-link-evo/agent-stream-client... build"
+    if errorlevel 1 (
+        echo [ERROR] Debug UI dependency build failed.
+        exit /b 1
+    )
 )
 
-echo [OK] Debug UI started successfully!
-echo.
-echo ==========================================
-echo   Debug UI is running:
-echo     http://localhost:5173/debug/
-echo ==========================================
-echo.
-echo To stop: Run stop.bat
+echo [INFO] Starting the Debug UI development server...
+node tools\service-lifecycle.mjs start management-ui-dev %MANAGEMENT_UI_PORT% apps/debug-ui /health node node_modules\vite\bin\vite.js --host 127.0.0.1 --port %MANAGEMENT_UI_PORT% --strictPort
+if errorlevel 1 exit /b 1
+
+echo [OK] Debug UI is running at http://localhost:%MANAGEMENT_UI_PORT%/debug/
 exit /b 0
-
-:timeout
-echo [ERROR] Debug UI failed to start within 15 seconds.
-echo         Check the Debug UI window for error messages.
-exit /b 1

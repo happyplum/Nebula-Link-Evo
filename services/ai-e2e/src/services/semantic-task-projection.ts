@@ -96,6 +96,8 @@ export function buildRunTaskProjection(
     budgets: budget,
     ...(sideEffectAuthorization ? { sideEffectAuthorization } : {}),
     correlation: {
+      projectId: todo.projectId,
+      businessVersionId: todo.businessVersionId,
       runId: todo.runId,
       todoId: todo.todoId,
       pageTaskId,

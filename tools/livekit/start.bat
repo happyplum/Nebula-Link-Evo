@@ -16,6 +16,18 @@ if exist "%LK_VERSION_FILE%" (
     for /f "usebackq tokens=1 delims=" %%V in ("%LK_VERSION_FILE%") do set "LK_CURRENT_VERSION=%%V"
 )
 
+if "%NEBULA_LIVEKIT_SKIP_UPDATE_CHECK%"=="1" (
+    if not exist "%LK_BINARY%" (
+        echo [ERROR] Offline LiveKit startup requires the installed binary.
+        exit /b 1
+    )
+    if not exist "%LK_VERSION_FILE%" (
+        echo [ERROR] Offline LiveKit startup requires the installed .version marker.
+        exit /b 1
+    )
+    echo [OK] Reusing the installed LiveKit version.
+    goto start_livekit_server
+)
 REM Check if curl is available
 where curl >nul 2>&1
 if %errorlevel% neq 0 (
@@ -83,28 +95,15 @@ if "!NEED_UPDATE!"=="1" (
     echo [OK] LiveKit Server !LK_LATEST_CLEAN! installed.
 )
 
-REM Start LiveKit Server
+:start_livekit_server
 echo.
-echo [INFO] Starting LiveKit Server...
-REM LiveKit 1.13+ removed the --log-level CLI flag; use env var instead
+echo [INFO] Starting the installed LiveKit Server...
+REM LiveKit 1.13+ removed the --log-level CLI flag; use env var instead.
 set "LIVEKIT_LOG_LEVEL=error"
-REM Filter harmless "CPU monitoring unsupported" error on Windows
-start "LiveKit Server" cmd /c ""%LK_BINARY%" --dev 2>&1 | findstr /v /c:"CPU monitoring unsupported""
-
-REM Wait for port 7880
-set /a lk_count=0
-:wait_livekit
-if !lk_count! geq 15 goto livekit_timeout
-ping -n 2 127.0.0.1 >nul
-netstat -ano | findstr ":7880.*LISTENING" >nul 2>&1
+node ..\service-lifecycle.mjs start livekit 7880 "%~dp0." - tools\livekit\livekit-server.exe --dev
 if errorlevel 1 (
-    set /a lk_count+=1
-    goto wait_livekit
+    echo [ERROR] LiveKit Server failed to start.
+    exit /b 1
 )
 echo [OK] LiveKit Server started on port 7880.
 exit /b 0
-
-:livekit_timeout
-echo [ERROR] LiveKit Server failed to start within 15 seconds.
-echo         Make sure livekit-server is installed and port 7880 is available.
-exit /b 1

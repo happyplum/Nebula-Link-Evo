@@ -12,6 +12,7 @@ import type {
   WorkspacePrdDocumentV1,
   WorkspaceValidationV1,
 } from '../../contracts/semantic-control.js';
+import type { SemanticAttentionItemV1 } from '../../contracts/semantic-attention.js';
 
 interface StatementLike {
   get(...params: unknown[]): unknown;
@@ -284,6 +285,83 @@ export class SemanticQueryRepository {
       ...this.getLinkedControlState('run', runId, row),
       seq: Number(row.next_event_seq) - 1,
       stateVersion: Number(row.state_version),
+    };
+  }
+
+  listAttention(limit: number, offset: number): { items: SemanticAttentionItemV1[]; total: number } {
+    const source = `
+      SELECT 'failed_run' AS kind, 'run' AS context_type, runs.id AS context_id,
+             NULL AS decision_id, runs.project_id, projects.name AS project_name,
+             runs.business_version_id, '运行失败' AS title, runs.outcome AS status,
+             NULL AS category, NULL AS question, runs.created_at
+      FROM test_runs AS runs
+      JOIN projects ON projects.id = runs.project_id
+      WHERE runs.outcome = 'failed'
+
+      UNION ALL
+
+      SELECT 'open_decision' AS kind, decisions.context_type, decisions.context_id,
+             decisions.id AS decision_id, projects.id AS project_id,
+             projects.name AS project_name, jobs.business_version_id,
+             decisions.question AS title, decisions.status, decisions.category,
+             decisions.question, decisions.created_at
+      FROM decision_requests AS decisions
+      LEFT JOIN test_runs AS runs
+        ON decisions.context_type = 'run' AND runs.id = decisions.run_id
+      LEFT JOIN authoring_jobs AS jobs
+        ON decisions.context_type = 'authoring' AND jobs.id = decisions.authoring_job_id
+      JOIN projects ON projects.id = COALESCE(runs.project_id, jobs.project_id)
+      WHERE decisions.status = 'open'
+    `;
+    const rows = this.db
+      .prepare(
+        `WITH attention AS (${source})
+         SELECT * FROM attention
+         ORDER BY created_at DESC, kind ASC, context_id ASC, decision_id ASC
+         LIMIT ? OFFSET ?`
+      )
+      .all(limit, offset) as DbRow[];
+    const count = this.db
+      .prepare(`WITH attention AS (${source}) SELECT COUNT(*) AS total FROM attention`)
+      .get() as { total: number | bigint };
+
+    return {
+      items: rows.map((row) => {
+        const contextType = String(row.context_type) as 'run' | 'authoring';
+        const contextId = String(row.context_id);
+        const projectId = String(row.project_id);
+        const businessVersionId = row.business_version_id
+          ? String(row.business_version_id)
+          : undefined;
+        const decisionId = row.decision_id ? String(row.decision_id) : undefined;
+        const workspaceUrl =
+          contextType === 'run'
+            ? `/ai-e2e/#/semantic/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(contextId)}`
+            : `/ai-e2e/#/semantic/${encodeURIComponent(projectId)}/authoring/${encodeURIComponent(businessVersionId ?? '')}?job=${encodeURIComponent(contextId)}`;
+        const modelCallsUrl =
+          contextType === 'run'
+            ? `/debug/#/calls?runId=${encodeURIComponent(contextId)}`
+            : `/debug/#/calls?authoringJobId=${encodeURIComponent(contextId)}`;
+
+        return {
+          id: decisionId ?? contextId,
+          kind: row.kind as SemanticAttentionItemV1['kind'],
+          contextType,
+          contextId,
+          ...(decisionId ? { decisionId } : {}),
+          projectId,
+          projectName: String(row.project_name),
+          ...(businessVersionId ? { businessVersionId } : {}),
+          title: String(row.title),
+          status: String(row.status),
+          ...(row.category ? { category: String(row.category) } : {}),
+          ...(row.question ? { question: String(row.question) } : {}),
+          createdAt: String(row.created_at),
+          workspaceUrl,
+          modelCallsUrl,
+        };
+      }),
+      total: Number(count.total),
     };
   }
 

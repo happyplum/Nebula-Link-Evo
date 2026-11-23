@@ -40,7 +40,11 @@ import type {
 import { NebulaGlmLlmAdapter } from './glm-adapter.js';
 import { loadTrustedHarnessPlugins } from './trusted-plugin-loader.js';
 import { awaitMcpStartup } from './mcp-startup.js';
-import { createHash, randomUUID } from 'node:crypto';
+import { connectApprovedMcpServers } from '../admin/managed-mcp-bridge.js';
+import { dispatchModelStream } from '../admin/model-dispatch.js';
+import { getModelRunContext } from '../admin/usage-instrumentation.js';
+import { randomUUID } from 'node:crypto';
+import { publicMcpToolName } from './mcp-tool-name.js';
 
 const CANCEL_CAUSES: Record<'user' | 'timeout' | 'shutdown', AgentCancelCause> = {
   user: { kind: 'user' },
@@ -54,6 +58,7 @@ export async function createHarnessRuntime(
   const context = new Context();
   const transportContext = context.isolate('tools');
   let disposed = false;
+  let managedMcpBridge: Awaited<ReturnType<typeof connectApprovedMcpServers>> | undefined;
   try {
     await context.plugin(Timer);
     await context.plugin(LlmRuntime);
@@ -87,7 +92,9 @@ export async function createHarnessRuntime(
     await context.plugin(agentInvariant);
     await context.plugin(scopeInvariant);
     await context.plugin(agentLoopInvariant);
+    await options.modelRuntime?.install(context);
     await context.plugin(piAi, options.piAi);
+    if (options.modelRuntime) await options.modelRuntime.initialize(context);
     if (options.glm) {
       context.llm.registerAdapter(
         [options.glm.provider],
@@ -131,6 +138,43 @@ export async function createHarnessRuntime(
         },
       });
     }
+    if (options.managedMcp?.length) {
+      managedMcpBridge = await connectApprovedMcpServers(
+        context,
+        options.managedMcp,
+        options.onManagedMcpStartupResult
+      );
+    }
+    const originalStream = context.llm.stream.bind(context.llm);
+    context.llm.stream = (generateOptions) => {
+      if (!getModelRunContext(generateOptions.sessionId)) return originalStream(generateOptions);
+      return dispatchModelStream(generateOptions, originalStream, 'decision');
+    };
+    const originalPrepareCall = context.llm.prepareCall.bind(context.llm);
+    context.llm.prepareCall = async (config, signal) => {
+      const prepared = await originalPrepareCall(config, signal);
+      return {
+        ...prepared,
+        stream: (generateOptions) => {
+          if (!getModelRunContext(generateOptions.sessionId)) {
+            return prepared.stream(generateOptions);
+          }
+          return dispatchModelStream(
+            generateOptions,
+            (candidateOptions) => {
+              if (
+                candidateOptions.provider === generateOptions.provider &&
+                candidateOptions.model === generateOptions.model
+              ) {
+                return prepared.stream(candidateOptions);
+              }
+              return originalStream(candidateOptions);
+            },
+            'decision'
+          );
+        },
+      };
+    };
     await context.plugin(AgentLoop, {
       agents: [],
       maxParallelToolCalls: options.maxParallelToolCalls,
@@ -202,6 +246,14 @@ export async function createHarnessRuntime(
       assertOpen();
       return Object.freeze(transportContext.tools.schemas().map((tool) => tool.name));
     },
+    managedMcpToolNames() {
+      assertOpen();
+      return managedMcpBridge?.activeToolNames ?? Object.freeze([]);
+    },
+    managedMcpServerNames() {
+      assertOpen();
+      return managedMcpBridge?.activeServerNames ?? Object.freeze([]);
+    },
     async dispose() {
       if (disposed) return;
       disposed = true;
@@ -210,6 +262,7 @@ export async function createHarnessRuntime(
       await Promise.allSettled(
         context.sessions.list().map((session) => context.sessions.flush(session))
       );
+      await managedMcpBridge?.dispose();
       await context.fiber.dispose();
     },
   };
@@ -292,13 +345,7 @@ function sessionHandle(context: Context, handle: AgentHandle): HarnessSessionHan
 
 export { SessionId };
 
-export function publicMcpToolName(serverName: string, rawName: string): string {
-  const joined = `mcp__${serverName}__${rawName}`;
-  const normalized = joined.replace(/[^A-Za-z0-9_-]/gu, '_');
-  if (normalized === joined && normalized.length <= 64) return normalized;
-  const hash = createHash('sha256').update(`${serverName}\0${rawName}`).digest('hex').slice(0, 12);
-  return `${normalized.slice(0, 51)}_${hash}`;
-}
+export { publicMcpToolName };
 
 function isRawProxyTool(servers: HarnessRuntimeOptions['mcp'], safeName: string): boolean {
   return servers.some((server) =>

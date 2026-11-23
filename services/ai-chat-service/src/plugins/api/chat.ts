@@ -7,8 +7,19 @@ import sessionRoutes from './chat-sessions.js';
 import controlRoutes from './chat-control.js';
 import streamRoutes from './chat-stream.js';
 import connectivityTestRoutes from './chat-connectivity-test.js';
+import type { GatewayConfigStore } from '../../admin/config-store.js';
+import type { CredentialVault } from '../../admin/credential-vault.js';
+import type { AdminRuntimePort } from '../../admin/routes.js';
+import type { GatewayUsageStore } from '../../admin/usage-store.js';
 
-const chatRoutes: FastifyPluginAsyncTypebox = async (fastify) => {
+interface ChatRoutesOptions {
+  configStore: GatewayConfigStore;
+  credentialVault: CredentialVault;
+  runtime: AdminRuntimePort;
+  usageStore: GatewayUsageStore;
+}
+
+const chatRoutes: FastifyPluginAsyncTypebox<ChatRoutesOptions> = async (fastify, options) => {
   // Register session routes at /sessions prefix
   // Routes: GET /, GET /:id, POST /:id/messages
   await fastify.register(sessionRoutes, { prefix: '/sessions' });
@@ -24,7 +35,7 @@ const chatRoutes: FastifyPluginAsyncTypebox = async (fastify) => {
 
   // Register connectivity test route (no prefix - direct at /connectivity-test)
   // Route: POST /connectivity-test
-  await fastify.register(connectivityTestRoutes);
+  await fastify.register(connectivityTestRoutes, options);
 };
 
 export default chatRoutes;

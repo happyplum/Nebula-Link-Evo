@@ -1,7 +1,7 @@
 # debug-ui — 产品规格 (PRODUCT-SPEC)
 
-> 一句话目标：作为平台的**主调试监控面板**，通过 Chat SSE 连接 `ai-chat-service`、通过 REST/SSE 连接 `proxy-adapter`，提供 Monitor/Control/AI 三个活动视图与右侧 DOM Elements/配置双标签面板。
-> 端口：`:5173`（Vite dev） ｜ 生产：独立 build 直接访问 ｜ 路由：HashRouter ｜ base path：`/debug/`
+> 一句话目标：提供本机 AI 网关管理工作台与浏览器调试面板；通过同源 API 连接 ai-chat-service、proxy-adapter 和 ai-e2e。
+> 端口：`:5173`（Vite dev / `pnpm start` 同源入口） ｜ 路由：HashRouter ｜ base path：`/debug/`
 
 ---
 
@@ -9,7 +9,7 @@
 
 ### 目标
 
-- 提供 3 个活动视图（Monitor 监控、Control 控制、AI 对话）与右侧 DOM Elements/配置双标签面板；History 与 Interactions 活动视图为规划项，当前未实现。
+- 管理界面提供总览、供应商与模型、模型路由、调用与 Token、工具连接；调试界面保留 Monitor/Control/AI 和右侧 DOM Elements/配置面板。History 与 Interactions 活动视图尚未实现。
 - 提供"双画布系统"：MJPEG 30FPS 实时视频流 + 带标注的截图画面。
 - 提供统一 Agent 活动渲染：optimistic user turn + Agent Stream snapshot/live 单一数据源。
 - 提供 LiveKit 升级路径：新用户默认 MJPEG，选择 WebRTC 时按需加载 LiveKit；既有持久化传输选择继续生效，token 拉取成功后切换到 LiveKit 视频传输。
@@ -46,7 +46,8 @@
 
 | 模块                       | 路径                                                                                                                                                                                                                            | 状态    | 职责                                                                                                | 边界/契约                                                                                |
 | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- | --------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| App Shell                  | `src/main.tsx`、`src/app/`（App、routes、layout）                                                                                                                                                                               | shipped | 入口、HashRouter、路由表                                                                            | 路由：`/` → DebugPage、`/chat` → ChatPage                                                |
+| App Shell                  | `src/main.tsx`、`src/app/`（App、routes、layout）                                                                                                                                                                               | shipped | 入口、HashRouter、路由表                                                                            | 管理路由 `/overview`、`/providers`、`/routing`、`/calls`、`/settings`；调试路由 `/`、`/chat` |
+| Admin feature              | `src/features/admin/`（api、hooks、components、`lib/config-editors.ts`）                                                                                                                                                       | shipped | 网关总览、供应商/模型、决策与视觉路由、调用 Token、MCP/版本设置；E2E 关注摘要                              | `ProviderManagementPage.tsx` 独立承载 provider 编辑；管理 API 经同源 `/api/v1/admin/*`；E2E attention 由 ai-e2e 提供 |
 | Layout feature             | `src/features/layout/`（store/layout.store、index）                                                                                                                                                                             | shipped | 全局布局状态                                                                                        | Zustand store                                                                            |
 | Runtime feature            | `src/features/runtime/`（store/runtime.store、lib/{debug-stream-client,apply-playwright-status,refresh-browser-status}、hooks/{useDebugStream,useBrowserStatus}、components/{MonitorSidebarShell,MonitorMainShell}）                                   | shipped | 运行时状态、debug stream 客户端、监控主面板                                                         | 监控面板                                                                                 |
 | Chat feature               | `src/features/chat/`（store/chat.store、hooks/useChatStream、components/{MessageList,Composer,SessionSelector}、types）                                                                                                                         | shipped | 会话选择、optimistic user turn、Agent Stream 连接与控制操作                                           | comfortable 公共 renderer；无独立 Thinking/Tool/Message 卡片                             |
@@ -73,6 +74,12 @@
 | `/`（DebugPage）                     | Monitor（MonitorSidebarShell + MonitorMainShell）                                                                 | shipped | `proxy-adapter` :3000（debug stream、MJPEG、DOM 快照）    | 监控浏览器状态、AI 分析结果   |
 | `/`（DebugPage → Control 标签）      | Control（BrowserBasicShell + PageInteractionShell + OperationLogsShell + DomElementsTable + SelectedElementCard） | shipped | `proxy-adapter` :3000（playwright control、DOM elements） | 浏览器控制台                  |
 | `/chat`（ChatPage）                  | comfortable Agent 活动面板                                                                                         | shipped | `ai-chat-service` :3001（Agent Stream SSE、control）      | snapshot/live 唯一呈现源       |
+| `/chat?sessionId=<id>`               | 指定 Chat session                                                                                                  | shipped | `ai-chat-service` :3001                                  | 可从调用记录按 sessionId 返回；Chat 也可跳到带相同 sessionId 的调用页 |
+| `/overview`（管理总览）              | 网关总览与跨项目待处理事项                                                                                           | shipped | ai-chat-service 管理 API + ai-e2e attention API           | 管理首页                         |
+| `/providers`（供应商与模型）         | Provider、模型与凭据状态                                                                                              | shipped | ai-chat-service 管理 API                                  | 凭据仅显示状态                   |
+| `/routing`（模型路由）               | 决策/视觉主备线路与运行参数                                                                                            | shipped | ai-chat-service 管理 API                                  | 通过草稿验证与发布               |
+| `/calls`（调用与 Token）             | 模型调用记录、结果与 Token 用量                                                                                       | shipped | ai-chat-service 管理 API                                  | 仅元数据与 Token；无费用、请求/响应正文；session 记录可跳回对应 Chat |
+| `/settings`（工具连接）              | 远端 MCP 管理与配置导入/导出/历史                                                                                     | shipped | ai-chat-service 管理 API                                  | deployment-locked 设置只读       |
 | `/`（DebugPage → DOM Elements 右面板标签） | DOM Elements 面板（DomElementsTable + SelectedElementCard）                                                      | shipped | `proxy-adapter` :3000                                     | 元素详情与可执行操作          |
 | `/`（DebugPage → 配置 右面板标签）    | 配置面板（ConfigPanel：health、MCP 工具、public AI config、AI test）                                              | shipped | `ai-chat-service` :3001                                   | 无 secret 运行状态            |
 | History / Interactions 活动视图       | （规划）History 面板、Interactions 面板                                                                           | planned | `proxy-adapter` :3000（规划数据源）                       | 历史交互记录 / 按操作过滤     |
@@ -84,6 +91,8 @@
 | 路径                                                         | 后端              | 用途                                                  |
 | ------------------------------------------------------------ | ----------------- | ----------------------------------------------------- |
 | `/api/v1/chat/*`、`/api/v1/ai/*`、`/api/v1/{test-ai,config}` | `ai-chat-service` | Chat SSE/session/control、单次 AI、无 secret 运行状态 |
+| `/api/v1/admin/*`（不含 `/e2e`）                            | `ai-chat-service` | 本机管理会话、配置草稿/发布/回滚、provider、用量与 MCP 管理 |
+| `/api/v1/admin/e2e/attention`                               | `ai-e2e`          | 跨项目失败 Run/待决策关注项分页 |
 | `/debug/api/*`（dev proxy → :3000）                          | `proxy-adapter`   | browser control、DOM elements                         |
 | `/debug/api/stream`（SSE）                                  | `proxy-adapter`   | debug event stream                                    |
 | MJPEG 流                                                     | `proxy-adapter`   | 实时视频流（30FPS）                                   |
@@ -112,6 +121,9 @@
 | 历史交互过滤（按操作类型/状态/策略/时间）               | features/runtime（规划）                                    | planned | —（History/Interactions 活动视图未实现）                              | runtime            |
 | 集中式 testid                                            | shared/testing/testids                                     | shipped | `testids.test.ts`                                                    | shared/testing     |
 | 配置面板（health、MCP tools、public AI config、AI test） | features/config                                            | shipped | parity 测试                                                          | config             |
+| AI 网关管理工作台（overview/providers/routing/calls/settings） | features/admin                                         | shipped | 管理页面与服务端管理 API                                           | admin              |
+| Chat 与调用记录按 sessionId 双向跳转及配置版本显示             | app/pages/ChatPage、features/admin/CallUsagePage       | shipped | sessionId query 参数                                               | chat/admin         |
+| Chat 空闲时显式切换为当前发布的决策模型                        | app/pages/ChatPage                                    | shipped | session config revision 与状态门禁                                  | chat               |
 
 ---
 
@@ -129,6 +141,7 @@
 > 8. 修改 DOM 快照 v2 归一化字段（`id`、`locator_bundle`）
 > 9. 修改截图渲染容错（base64 与 gzip JPEG 都必须支持）
 > 10. 与 `proxy-adapter` / `ai-chat-service` 之间的契约变更
+> 11. 修改管理页面、同源 API 路由、凭据/配置编辑流程或调用 Token 展示范围
 
 ### 浏览器状态维护契约
 

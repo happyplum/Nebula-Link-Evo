@@ -16,7 +16,8 @@
 | 三服务 E2E 门禁     | shipped | 真实 HTTP/MCP/Chromium 覆盖候选生成、验证激活、正式运行、未验证拒绝与 `outcome_unknown` 禁止重放                                                                                                                                                                                                                                   |
 | 副作用审批生命周期  | shipped | Run/Authoring 共用纯 evaluator 与唯一 policy repository；exact context/deployment/source plan/projection/policy 授权与终态同事务失效。Run 失效转 paused 并重新审批；Authoring create 失效收束 failed job/candidate（需新候选），resume 失效保 paused 且可取消。queue/lease/dispatch/恢复均重验，五个 side_effect_* ApiProblem 保持 |
 | 场景 fail-closed    | shipped | `runWhen` 与 `repeat.for_each` 在场景写入（`createScenario`、`validateGraph` 与 test_scenario revision 创建）时显式拒绝，不静默退化；固定次数 repeat（1–100）正常展开                                                                                                                                                              |
-| 浏览器中心 UI       | shipped | 项目首页、Authoring/Run 三栏工作台、轻量分层上下文树、深链接上下文、显式定位、Diff/审批/证据/Chat、布局与主题偏好；工作台采用低噪声冷蓝视觉体系、浮动面板和渐隐选中轨，突出持续挂载的浏览器主舞台；Playwright 使用真实生产 bundle/API 验证完整旅程                                                                                 |
+| 管理关注队列        | shipped | 跨项目汇总真实失败 Run 与待处理决策，支持稳定分页；每项链接到对应工作区及带 runId/authoringJobId 的模型调用记录                                                                                                                                                                    |
+| 浏览器中心 UI       | shipped | 项目首页、Authoring/Run 三栏工作台、轻量分层上下文树、深链接上下文、显式定位、Diff/审批/证据/Chat、布局与主题偏好；工作台按当前 Run 或 Authoring job 深链到统一管理站模型调用页；管理 origin 默认 `http://127.0.0.1:5173`，可用 `MANAGEMENT_UI_ORIGIN` 或 `MANAGEMENT_UI_PORT` 覆盖；Playwright 使用真实生产 bundle/API 验证完整旅程                                                                                 |
 
 - 浏览器 operation record/status、artifact、resolved target 与 problem 由 `libs/shared/types/browser-operation-result.ts` 的 TypeBox schema 唯一派生，既有 `browser-execution` type 入口保持。E2E 通过共享 HTTP 客户端消费相同 DTO，不新增 HTTP 响应校验或迁移数据库。
 
@@ -29,6 +30,7 @@
 | Business Version | `business-version-*`                                                                            | 版本、资产图、不可变 revision 与 copy                                                                                                                                               |
 | Contracts        | `src/contracts/`                                                                                | 公开 Project/BusinessVersion/workspace/revision/Authoring/Run DTO 与共同消费的纯 TypeBox schema 单源；UI 仅按类型消费，不引入后端实现                                               |
 | Query            | `semantic-query-*`                                                                              | workspace、revision、Authoring/Run snapshot/event 投影                                                                                                                              |
+| 管理关注队列      | `semantic-query-repository.ts`、`src/contracts/semantic-attention.ts`                            | 从失败 Run 与 open decision 事实查询跨项目关注项；稳定分页与工作区/模型调用深链接                                                                                                      |
 | Authoring        | `semantic-authoring-*`                                                                          | job/task、结构化候选、范围审批、验证与激活                                                                                                                                          |
 | Run              | `semantic-run-*`、`semantic-task-projection.ts`                                                 | 正式运行、语义步骤投影与逐 effect 授权                                                                                                                                              |
 | Policy           | `policy/`、`semantic-policy-repository.ts`                                                      | 共享纯风险判定、精确冻结 evaluation/grant 唯一持久 owner                                                                                                                            |
@@ -47,9 +49,10 @@
 - `/business-versions/:versionId/authoring-jobs`
 - `/authoring-jobs/:jobId/*`（含乐观并发作业命令、`activity`、`activity-log`）、`/authoring-amendments/:amendmentId/*`
 - `/projects/:projectId/runs`、`/runs/:runId/*`（含只读 `activity`、`activity-log`）
+- `/admin/e2e/attention?limit=&offset=`（失败 Run 与待处理决策，跨项目稳定分页）
 - `/capabilities`
 
-UI 路由：`/`、`/semantic/:projectId`、`/semantic/:projectId/authoring/:versionId`、`/semantic/:projectId/runs/:runId`。
+UI 路由：`/`、`/semantic/:projectId`、`/semantic/:projectId/authoring/:versionId`、`/semantic/:projectId/runs/:runId`。首页汇总数据请求失败时显示不可用标记并可重试，不把错误伪装成零项目/零关注项。
 
 ## 4. 核心验收
 

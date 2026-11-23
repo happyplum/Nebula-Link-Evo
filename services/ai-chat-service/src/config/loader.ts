@@ -23,11 +23,7 @@ export interface RawLoadResult {
   errors: string[];
 }
 
-/** Load provider configuration without resolving `{VAR}` placeholders into secret values. */
-export function loadRawConfig(
-  configPath?: string,
-  gatewayUrl = loadGatewayUrlFromEnv()
-): RawLoadResult {
+function candidatePaths(configPath?: string): string[] {
   const searchPaths = configPath
     ? [configPath]
     : [
@@ -36,15 +32,20 @@ export function loadRawConfig(
         '../../config/config.json',
         'nebula-link-evo/config/config.json',
       ];
+  return searchPaths.map((candidate) => path.resolve(candidate));
+}
+
+/** Read the deployment template for first-run import. Runtime-owned entries are added at startup. */
+export function loadConfigTemplate(configPath?: string): RawLoadResult {
   const errors: string[] = [];
-  for (const candidate of searchPaths) {
-    const absolutePath = path.resolve(candidate);
+  for (const absolutePath of candidatePaths(configPath)) {
     if (!fs.existsSync(absolutePath)) continue;
     try {
       const parsed = JSON.parse(fs.readFileSync(absolutePath, 'utf-8')) as Config;
-      return { config: withRequiredGateway(parsed, gatewayUrl), configPath: absolutePath, errors };
-    } catch (error) {
-      errors.push(`${absolutePath}: ${error instanceof Error ? error.message : String(error)}`);
+      return { config: parsed, configPath: absolutePath, errors };
+    } catch {
+      // JSON parser messages may contain fragments of the original credentials.
+      errors.push(`Invalid or unreadable configuration at ${absolutePath}`);
     }
   }
   if (errors.length === 0) errors.push('Config file not found');
@@ -52,21 +53,11 @@ export function loadRawConfig(
 }
 
 export function loadConfig(configPath?: string, gatewayUrl = loadGatewayUrlFromEnv()): LoadResult {
-  const searchPaths = configPath
-    ? [configPath]
-    : [
-        'config/config.json',
-        '../config/config.json',
-        '../../config/config.json',
-        'nebula-link-evo/config/config.json',
-      ];
-
   let foundPath: string | null = null;
   let resolvedConfig: ResolvedConfig | null = null;
   let lastResolveResult: ResolveResult | null = null;
 
-  for (const p of searchPaths) {
-    const absolutePath = path.resolve(p);
+  for (const absolutePath of candidatePaths(configPath)) {
     if (fs.existsSync(absolutePath)) {
       try {
         const content = fs.readFileSync(absolutePath, 'utf-8');
@@ -80,8 +71,8 @@ export function loadConfig(configPath?: string, gatewayUrl = loadGatewayUrlFromE
         } else {
           lastResolveResult = resolveResult.result;
         }
-      } catch (error) {
-        logger.warn({ err: error, path: absolutePath }, 'Failed to parse config');
+      } catch {
+        logger.warn({ path: absolutePath }, 'Failed to parse config');
       }
     }
   }
@@ -105,7 +96,10 @@ export function loadConfig(configPath?: string, gatewayUrl = loadGatewayUrlFromE
   };
 }
 
-function withRequiredGateway<T extends Config | ResolvedConfig>(config: T, gatewayUrl: string): T {
+export function withRequiredGateway<T extends Pick<Config, 'mcp'>>(
+  config: T,
+  gatewayUrl: string
+): T {
   if (Object.prototype.hasOwnProperty.call(config.mcp.servers, GATEWAY_MCP_SERVER_NAME)) {
     throw new Error(`MCP server name '${GATEWAY_MCP_SERVER_NAME}' is reserved for proxy-adapter`);
   }

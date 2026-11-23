@@ -196,6 +196,135 @@ describe('semantic control read routes', () => {
     });
   });
 
+  it('lists cross-project failed runs and open decisions with stable destinations', async () => {
+    const timestamp = '2099-01-01T00:00:00.000Z';
+    db.prepare(
+      `INSERT INTO business_version_validations
+        (id, business_version_id, deployment_revision_id, asset_graph_sha256,
+         verification_scope_sha256, verification_scope_json, status, is_current, created_at)
+       VALUES ('validation-1', ?, 'deployment-revision', ?, ?, '{}', 'valid', 1, ?)`
+    ).run(fixture.versionId, 'a'.repeat(64), 'b'.repeat(64), new Date().toISOString());
+    const run = workflows.createRun({
+      id: 'run-z',
+      projectId: 'project-1',
+      businessVersionId: fixture.versionId,
+      clientRunId: 'attention-run',
+      purpose: 'formal',
+      scenarioRevisionId: fixture.scenarioRevisionId,
+      deploymentRevisionId: 'deployment-revision',
+      assetGraphSha256: 'a'.repeat(64),
+      verificationScopeSha256: 'b'.repeat(64),
+      sideEffectPolicyVersion: 'policy-v1',
+      sideEffectProjection: { environment: 'test', effects: [] },
+      planSchemaId: 'nebula.ai-e2e.run-plan/1.0',
+      plan: { calls: [] },
+      todos: [],
+      dependencies: [],
+    });
+    db.prepare("UPDATE test_runs SET lifecycle = 'completed', outcome = 'failed' WHERE id = ?").run(
+      run.id
+    );
+    db.prepare('UPDATE test_runs SET created_at = ? WHERE id = ?').run(timestamp, run.id);
+
+    db.prepare("INSERT INTO projects (id, name) VALUES ('project-2', 'Project 2')").run();
+    const otherFixture = createFixture(db, versions, 'project-2');
+    db.prepare(
+      `INSERT INTO business_version_validations
+        (id, business_version_id, deployment_revision_id, asset_graph_sha256,
+         verification_scope_sha256, verification_scope_json, status, is_current, created_at)
+       VALUES ('validation-2', ?, ?, ?, ?, '{}', 'valid', 1, ?)`
+    ).run(
+      otherFixture.versionId,
+      otherFixture.deploymentRevisionId,
+      'c'.repeat(64),
+      'd'.repeat(64),
+      timestamp
+    );
+    const otherRun = workflows.createRun({
+      id: 'run-a',
+      projectId: 'project-2',
+      businessVersionId: otherFixture.versionId,
+      clientRunId: 'attention-run-2',
+      purpose: 'formal',
+      scenarioRevisionId: otherFixture.scenarioRevisionId,
+      deploymentRevisionId: otherFixture.deploymentRevisionId,
+      assetGraphSha256: 'c'.repeat(64),
+      verificationScopeSha256: 'd'.repeat(64),
+      sideEffectPolicyVersion: 'policy-v1',
+      sideEffectProjection: { environment: 'test', effects: [] },
+      planSchemaId: 'nebula.ai-e2e.run-plan/1.0',
+      plan: { calls: [] },
+      todos: [],
+      dependencies: [],
+    });
+    db.prepare("UPDATE test_runs SET lifecycle = 'completed', outcome = 'failed', created_at = ? WHERE id = ?")
+      .run(timestamp, otherRun.id);
+    const authoring = workflows.createAuthoringJob({
+      id: 'authoring-project-2',
+      projectId: 'project-2',
+      businessVersionId: otherFixture.versionId,
+      mode: 'repair',
+      idempotencyKey: 'attention-authoring',
+      stage: 'repair_script',
+      strategyVersion: 'semantic-v1',
+      sourceFingerprint: 'attention',
+      input: { scriptId: otherFixture.scriptId },
+      createdBy: 'user-1',
+    });
+    db.prepare(
+      `INSERT INTO decision_requests
+        (id, context_type, context_id, authoring_job_id, status, category, required_authority,
+         question, facts_json, options_json, impact_json, created_by, created_at)
+       VALUES ('decision-1', 'authoring', ?, ?, 'open', 'scope_approval', 'human',
+         'Approve the authoring scope?', '{}', '[]', '{}', 'user-1', ?)`
+    ).run(authoring.id, authoring.id, timestamp);
+
+    const firstPage = await app.inject({
+      method: 'GET',
+      url: '/api/v1/admin/e2e/attention?limit=1&offset=0',
+    });
+    const secondPage = await app.inject({
+      method: 'GET',
+      url: '/api/v1/admin/e2e/attention?limit=1&offset=1',
+    });
+    const thirdPage = await app.inject({
+      method: 'GET',
+      url: '/api/v1/admin/e2e/attention?limit=1&offset=2',
+    });
+
+    expect(firstPage.statusCode).toBe(200);
+    expect(firstPage.json().data).toMatchObject({
+      total: 3,
+      limit: 1,
+      offset: 0,
+      items: [
+        {
+          kind: 'failed_run',
+          contextType: 'run',
+          contextId: otherRun.id,
+          projectId: 'project-2',
+          workspaceUrl: `/ai-e2e/#/semantic/project-2/runs/${otherRun.id}`,
+          modelCallsUrl: `/debug/#/calls?runId=${otherRun.id}`,
+        },
+      ],
+    });
+    expect(secondPage.json().data.items[0]).toMatchObject({
+      kind: 'failed_run',
+      contextId: run.id,
+      projectId: 'project-1',
+      status: 'failed',
+    });
+    expect(thirdPage.json().data.items[0]).toMatchObject({
+      kind: 'open_decision',
+      contextType: 'authoring',
+      contextId: authoring.id,
+      decisionId: 'decision-1',
+      projectId: 'project-2',
+      workspaceUrl: `/ai-e2e/#/semantic/project-2/authoring/${otherFixture.versionId}?job=${authoring.id}`,
+      modelCallsUrl: `/debug/#/calls?authoringJobId=${authoring.id}`,
+    });
+  });
+
   it('uses the v1 problem envelope for missing snapshots', async () => {
     const response = await app.inject({ method: 'GET', url: '/api/v1/runs/missing' });
 
@@ -355,19 +484,28 @@ describe('semantic control read routes', () => {
   });
 });
 
-function createFixture(db: DatabaseSync, versions: BusinessVersionRepository) {
+function createFixture(
+  db: DatabaseSync,
+  versions: BusinessVersionRepository,
+  projectId = 'project-1'
+) {
   const now = new Date().toISOString();
+  const deploymentProfileId = projectId === 'project-1' ? 'deployment' : `${projectId}-deployment`;
+  const deploymentRevisionId =
+    projectId === 'project-1' ? 'deployment-revision' : `${projectId}-deployment-revision`;
   db.prepare(
     `INSERT INTO deployment_profiles (id, project_id, profile_key, name, created_at)
-     VALUES ('deployment', 'project-1', 'test', 'Test', ?)`
-  ).run(now);
+     VALUES (?, ?, 'test', 'Test', ?)`
+  ).run(deploymentProfileId, projectId, now);
   db.prepare(
     `INSERT INTO deployment_profile_revisions
       (id, deployment_profile_id, revision_no, lifecycle, schema_id, payload_json,
        content_sha256, validation_status, change_reason, created_by_type, created_at)
-     VALUES ('deployment-revision', 'deployment', 1, 'current',
+     VALUES (?, ?, 1, 'current',
        'nebula.ai-e2e.deployment-profile/1.0', ?, ?, 'valid', 'fixture', 'system', ?)`
   ).run(
+    deploymentRevisionId,
+    deploymentProfileId,
     JSON.stringify({
       schema: 'nebula.ai-e2e.deployment-profile/1.0',
       environment: 'test',
@@ -378,19 +516,19 @@ function createFixture(db: DatabaseSync, versions: BusinessVersionRepository) {
     now
   );
   const version = versions.create({
-    projectId: 'project-1',
+    projectId,
     versionKey: 'release-1',
     name: 'Release 1',
     createdBy: 'system',
-    requestId: 'create-version',
-    deploymentRevisionId: 'deployment-revision',
+    requestId: `create-version-${projectId}`,
+    deploymentRevisionId,
   }).version;
   db.prepare(
     `INSERT INTO version_prd_documents
       (id, business_version_id, document_key, format, raw_content, content_sha256,
        parsed_json, is_current, created_at)
-     VALUES ('prd-1', ?, 'main', 'markdown', '# 登录需求', ?, ?, 1, ?)`
-  ).run(version.id, HASH_B, JSON.stringify({ functionalPoints: ['login.success'] }), now);
+     VALUES (?, ?, 'main', 'markdown', '# 登录需求', ?, ?, 1, ?)`
+  ).run(`${projectId}-prd-1`, version.id, HASH_B, JSON.stringify({ functionalPoints: ['login.success'] }), now);
   const page = versions.createPage({
     businessVersionId: version.id,
     pageKey: 'login',
@@ -469,6 +607,7 @@ function createFixture(db: DatabaseSync, versions: BusinessVersionRepository) {
   });
   return {
     versionId: version.id,
+    deploymentRevisionId,
     pageId: page.id,
     functionalModuleId: functionalModule.id,
     scriptId: script.id,

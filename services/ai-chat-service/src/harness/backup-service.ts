@@ -31,7 +31,7 @@ export interface HarnessBackupServiceOptions {
   dataDir: string;
   conversationDb: DatabaseSync;
   agentTaskDb: DatabaseSync;
-  configPath: string;
+  managementDatabases?: Readonly<Record<string, DatabaseSync>>;
   inventoryFiles?: string[];
   keep?: number;
 }
@@ -57,6 +57,11 @@ export class HarnessBackupService {
     try {
       await backup(this.options.conversationDb, join(temporary, 'conversations.sqlite'));
       await backup(this.options.agentTaskDb, join(temporary, 'agent-tasks.sqlite'));
+      for (const [filename, db] of Object.entries(this.options.managementDatabases ?? {})) {
+        if (!/^[a-z][a-z0-9-]*\.sqlite$/u.test(filename))
+          throw new Error('Invalid backup database name');
+        await backup(db, join(temporary, filename));
+      }
       await this.copyOptionalTree(
         join(this.dataDir, 'harness-sessions'),
         join(temporary, 'harness-sessions')
@@ -64,10 +69,6 @@ export class HarnessBackupService {
       await this.copyOptionalTree(
         join(this.dataDir, 'harness-attachments'),
         join(temporary, 'harness-attachments')
-      );
-      await this.copyOptionalFile(
-        this.options.configPath,
-        join(temporary, 'config', basename(this.options.configPath))
       );
       for (const file of this.options.inventoryFiles ?? []) {
         await this.copyOptionalFile(file, join(temporary, 'inventory', basename(file)));
@@ -107,7 +108,11 @@ export class HarnessBackupService {
         throw new Error(`Backup hash verification failed for ${expected.path}`);
       }
     }
-    for (const dbName of ['conversations.sqlite', 'agent-tasks.sqlite']) {
+    const databases = new Set(['conversations.sqlite', 'agent-tasks.sqlite']);
+    for (const file of manifest.files) {
+      if (/^[a-z][a-z0-9-]*\.sqlite$/u.test(file.path)) databases.add(file.path);
+    }
+    for (const dbName of databases) {
       const db = new DatabaseSync(join(canonical, dbName), { readOnly: true });
       try {
         const integrity = db.prepare('PRAGMA integrity_check').get() as { integrity_check: string };

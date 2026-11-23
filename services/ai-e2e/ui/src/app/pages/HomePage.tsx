@@ -6,12 +6,15 @@ import { ProjectList } from '../../features/project/components/ProjectList.js';
 import { useProjects } from '../../features/project/store/projectApi.js';
 
 export function HomePage() {
-  const { data: projects = [] } = useProjects();
+  const { data: projects, isLoading } = useProjects();
+  const projectList = projects ?? [];
   const [isCreateOpen, setIsCreateOpen] = useState(false);
-  const validVersions = projects.filter((project) => project.latestVersion?.validationStatus === 'valid').length;
-  const needsAttention = projects.filter((project) =>
+  const validVersions = projectList.filter((project) => project.latestVersion?.validationStatus === 'valid').length;
+  const needsAttention = projectList.filter((project) =>
     ['needs_recheck', 'invalid'].includes(project.latestVersion?.validationStatus ?? '')
   ).length;
+  const projectCountsAvailable = projects !== undefined;
+  const loadingValue = isLoading && projects === undefined ? '…' : '—';
 
   return (
     <div className="mx-auto max-w-7xl space-y-7 p-6 lg:p-8">
@@ -39,9 +42,20 @@ export function HomePage() {
       </section>
 
       <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-        <DashboardMetricCard label="Semantic 项目" value={projects.length} />
-        <DashboardMetricCard label="已验证版本" value={validVersions} status="success" />
-        <DashboardMetricCard label="需要处理" value={needsAttention} status={needsAttention ? 'error' : 'neutral'} />
+        <DashboardMetricCard
+          label="Semantic 项目"
+          value={projectCountsAvailable ? projectList.length : loadingValue}
+        />
+        <DashboardMetricCard
+          label="已验证版本"
+          value={projectCountsAvailable ? validVersions : loadingValue}
+          status="success"
+        />
+        <DashboardMetricCard
+          label="需要处理"
+          value={projectCountsAvailable ? needsAttention : loadingValue}
+          status={needsAttention ? 'error' : 'neutral'}
+        />
       </div>
 
       <ProjectList onCreateProject={() => setIsCreateOpen(true)} />

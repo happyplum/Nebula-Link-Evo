@@ -736,7 +736,12 @@ describe('SemanticCoordinatorService', () => {
           recoveryId,
         ]);
         await restarted.tick();
+        const authoringVersion = db
+          .prepare('SELECT business_version_id FROM authoring_jobs WHERE id = ?')
+          .get(h.jobId) as { business_version_id: string };
         expect(h.agent.createdRequest?.correlation).toMatchObject({
+          projectId: 'project-1',
+          businessVersionId: authoringVersion.business_version_id,
           authoringJobId: h.jobId,
           authoringTaskId: h.original.authoring_task_id,
         });
@@ -1500,6 +1505,11 @@ describe('SemanticCoordinatorService', () => {
     }
 
     expect(verificationActions).toContain('authoring_verification.activated');
+    expect(agent.createdRequest?.correlation).toMatchObject({
+      projectId: 'project-1',
+      authoringJobId: job.id,
+      businessVersionId: fixture.versionId,
+    });
     expect(amendments.getAmendment(amendment!.id)).toMatchObject({ state: 'activated' });
     expect(
       db.prepare('SELECT lifecycle, outcome FROM authoring_jobs WHERE id = ?').get(job.id)
@@ -1731,6 +1741,11 @@ describe('SemanticCoordinatorService', () => {
     for (let index = 0; index < 16; index += 1) await coordinator.tick();
 
     expect(agent.createdRequest?.clientTaskId).toBe(`authoring-locate:${job.taskId}`);
+    expect(agent.createdRequest?.correlation).toMatchObject({
+      projectId: 'project-1',
+      authoringJobId: job.id,
+      businessVersionId: fixture.versionId,
+    });
     expect(agent.createdRequest?.browserBinding.access).toBe('control');
     expect(agent.createdRequest?.toolPolicy).toMatchObject({
       allow: ['browser-control.operation_execute'],

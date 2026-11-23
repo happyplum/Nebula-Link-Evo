@@ -9,14 +9,22 @@ process.exitCode = await withE2EResources(
   },
   async (scope) => {
     const proxyPort = await availablePort();
-    const aiPort = await availablePort(new Set([proxyPort]));
-    const uiPort = await availablePort(new Set([proxyPort, aiPort]));
+    const ports = new Set([proxyPort]);
+    const aiPort = await availablePort(ports);
+    ports.add(aiPort);
+    const uiPort = await availablePort(ports);
+    ports.add(uiPort);
+    const adminAiPort = await availablePort(ports);
+    ports.add(adminAiPort);
+    const adminUiPort = await availablePort(ports);
     const childEnvironment = { ...process.env };
     delete childEnvironment.NO_COLOR;
     Object.assign(childEnvironment, {
       DEBUG_UI_E2E_PROXY_PORT: String(proxyPort),
       DEBUG_UI_E2E_AI_PORT: String(aiPort),
       DEBUG_UI_E2E_UI_PORT: String(uiPort),
+      DEBUG_UI_E2E_ADMIN_AI_PORT: String(adminAiPort),
+      DEBUG_UI_E2E_ADMIN_UI_PORT: String(adminUiPort),
       NEBULA_E2E_RUN_ROOT: scope.root,
       DEBUG_UI_E2E_PACKAGE_DIR: fileURLToPath(new URL('..', import.meta.url)),
       PLAYWRIGHT_HTML_OPEN: 'never',

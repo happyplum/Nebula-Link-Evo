@@ -7,7 +7,11 @@ import { loadConfig as loadServiceConfig } from './config/service-config.js';
 loadEnvironment();
 
 const serviceConfig = loadServiceConfig();
-const app = await buildApp({ serviceConfig });
+const app = await buildApp({
+  serviceConfig,
+  dataDir: process.env.AI_CHAT_DATA_DIR,
+  configPath: process.env.AI_CHAT_CONFIG_PATH,
+});
 
 let closing = false;
 async function shutdown(signal: 'SIGINT' | 'SIGTERM'): Promise<void> {

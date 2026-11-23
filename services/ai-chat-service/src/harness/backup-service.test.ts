@@ -13,7 +13,7 @@ afterEach(() => {
 });
 
 describe('HarnessBackupService', () => {
-  it('publishes and verifies SQLite, JSONL, attachments, config and inventory hashes', async () => {
+  it('backs up configuration revisions with the other databases and excludes raw configuration', async () => {
     const root = mkdtempSync(join(tmpdir(), 'nebula-harness-backup-'));
     roots.push(root);
     const dataDir = join(root, 'data');
@@ -21,19 +21,19 @@ describe('HarnessBackupService', () => {
     mkdirSync(join(dataDir, 'harness-attachments'), { recursive: true });
     writeFileSync(join(dataDir, 'harness-sessions', 'session.jsonl.zst'), 'durable-prefix');
     writeFileSync(join(dataDir, 'harness-attachments', 'blob'), 'image');
-    const configPath = join(root, 'config.json');
     const inventoryPath = join(root, 'harness-bom.json');
-    writeFileSync(configPath, '{"version":"2.0"}');
     writeFileSync(inventoryPath, '{"schema":"bom"}');
     const conversations = new DatabaseSync(join(dataDir, 'conversations.sqlite'));
     const tasks = new DatabaseSync(join(dataDir, 'agent-tasks.sqlite'));
+    const config = new DatabaseSync(join(dataDir, 'gateway-config.sqlite'));
     conversations.exec("CREATE TABLE sample(value TEXT); INSERT INTO sample VALUES ('chat')");
     tasks.exec("CREATE TABLE sample(value TEXT); INSERT INTO sample VALUES ('task')");
+    config.exec('CREATE TABLE revisions(id INTEGER PRIMARY KEY); INSERT INTO revisions VALUES (1)');
     const service = new HarnessBackupService({
       dataDir,
       conversationDb: conversations,
       agentTaskDb: tasks,
-      configPath,
+      managementDatabases: { 'gateway-config.sqlite': config },
       inventoryFiles: [inventoryPath],
     });
     try {
@@ -42,6 +42,12 @@ describe('HarnessBackupService', () => {
       const restored = new DatabaseSync(join(backup, 'conversations.sqlite'), { readOnly: true });
       expect(restored.prepare('SELECT value FROM sample').get()).toEqual({ value: 'chat' });
       restored.close();
+      const versions = new DatabaseSync(join(backup, 'gateway-config.sqlite'), { readOnly: true });
+      expect(versions.prepare('SELECT id FROM revisions').get()).toEqual({ id: 1 });
+      versions.close();
+      await expect(readFile(join(backup, 'config', 'config.json'))).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
       expect(JSON.parse(await readFile(join(backup, 'manifest.json'), 'utf8')).files).toEqual(
         expect.arrayContaining([
           expect.objectContaining({ path: 'harness-sessions/session.jsonl.zst' }),
@@ -50,6 +56,7 @@ describe('HarnessBackupService', () => {
     } finally {
       conversations.close();
       tasks.close();
+      config.close();
     }
   });
 });

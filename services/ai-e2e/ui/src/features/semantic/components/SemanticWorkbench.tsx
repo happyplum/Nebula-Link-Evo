@@ -43,6 +43,7 @@ import type { LayoutPreferences } from '../types.js';
 import { record, text } from '../types.js';
 import { useSemanticEventStream } from '../hooks/useSemanticEventStream.js';
 import { useAgentActivityStream } from '../hooks/useAgentActivityStream.js';
+import { modelCallsHref } from '../management-links.js';
 import './semantic.css';
 
 const STORAGE_KEY = 'ai-e2e.semantic.layout.v1';
@@ -630,6 +631,19 @@ export function SemanticWorkbench({
           <ContextItem label="场景" value={currentScenario?.name ?? '—'} />
         </div>
         <div className="semantic-top-actions">
+          {(mode === 'run' && runId) || (mode === 'authoring' && authoringJobId) ? (
+            <a
+              className="semantic-model-calls"
+              href={
+                mode === 'run'
+                  ? modelCallsHref({ runId })
+                  : modelCallsHref({ authoringJobId })
+              }
+              aria-label={mode === 'run' ? '查看此运行的模型调用' : '查看此编排任务的模型调用'}
+            >
+              模型调用
+            </a>
+          ) : null}
           <span className={`semantic-stream is-${streamState}`}>
             {streamState === 'live' ? '实时同步' : streamState === 'idle' ? '按需刷新' : '正在连接'}
           </span>

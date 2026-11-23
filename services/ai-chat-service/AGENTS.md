@@ -2,7 +2,7 @@
 
 ## Overview
 
-`ai-chat-service` is the reusable AI capability and conversation backend (port `3001`). It owns the analysis/decision and vision model roles, the per-application DeepSeek Harness runtime, conversation/session management, MCP client/tool orchestration, Chat SSE streaming, provider preflight, verified backup/retention, and the internal `vision.analyze_page` / `vision.resolve_target` tools. It consumes the browser MCP gateway (`proxy-adapter` :3000) via MCP-over-HTTP for browser-control tools.
+`ai-chat-service` is the reusable AI capability and conversation backend (port `3001`). It owns the analysis/decision and vision model roles, the per-application DeepSeek Harness runtime, conversation/session management, MCP client/tool orchestration, Chat SSE streaming, provider preflight, verified backup/retention, local AI-gateway administration, and the internal `vision.analyze_page` / `vision.resolve_target` tools. It consumes the browser MCP gateway (`proxy-adapter` :3000) via MCP-over-HTTP for browser-control tools.
 
 ## Commands
 
@@ -27,7 +27,12 @@ pnpm type-check   # tsc --noEmit
 - **Owns**: analysis/decision and vision model roles, one DSH Agent Loop shared by Chat and Agent Task, JSONL session persistence, SQLite control/event projections, MCP product-tool registry, Chat SSE, provider preflight, verified backup/retention and deployment-locked trusted plugins.
 - **Consumes (not owns)**: browser-control tools and proxy-managed immutable evidence via MCP/loopback HTTP to `proxy-adapter`. **Owns**: vision interpretation via `VisionAnalyzer` + `VisionToolProvider` (`vision.analyze_page`, `vision.resolve_target`).
 - **Does NOT own**: browser engine, Playwright, MCP Server (StreamableHTTP) — those stay in `proxy-adapter`.
-- No auth (localhost-only binding constraint).
+- No general user auth (localhost-only binding constraint); management routes have a separate local same-origin write-session guard, not remote identity or multi-user authorization.
+- Management is local-only: `/api/v1/admin/*` must keep the local same-origin session guard. `gateway-config.sqlite` under `AI_CHAT_DATA_DIR` (default `data/ai-chat-service`) owns active config revisions; first initialization imports the selected legacy JSON once. Keep credentials in the service-local vault, pin long-lived work to its selected revision, and keep MCP trust boundaries explicit: optional remote HTTP MCP is managed/approved; required gateway and in-process plugins remain deployment-locked and cannot be edited as ordinary remote connectors.
+- Management backups include metadata databases but exclude the Windows DPAPI credential vault and encrypted deployment snapshot. If restore leaves the required deployment snapshot unavailable, serve only the local management surface and recover through `POST /api/v1/admin/config/recover-deployment`; it requires the admin write token, reads the source selected at process startup, accepts no file path from the request, then requires a service restart.
+- Remote MCP approval uses compare-and-swap against the exact discovered tool-catalog SHA-256. A stale/different discovery summary must be rejected instead of approving changed tools.
+- Configuration draft writes and publish must compare the UI-observed draft timestamp and expected active revision; preserve 409 on stale multi-tab writes. Rollback creates a fresh revision only after validating the target's credential references; drafts remain addressable by ID while `currentDraft` stays scoped to the active base. Provider probes count usage only after actual upstream dispatch; `attempted: false` must not create an attempt row. Disabling an already active remote MCP is pending until restart.
+- Usage instrumentation stores provider-attempt metadata and token counts only. Do not persist or emit prices, prompt/response body, image bytes, or credential values.
 - Independent SQLite DB — no cross-DB FK to proxy-adapter.
 - CORS enabled for debug-ui.
 

@@ -17,11 +17,11 @@ export class ApiError extends Error {
 export class ApiClient {
   private static readonly DEFAULT_TIMEOUT_MS = 30000;
 
-  async get<T>(url: string, params?: Record<string, string>): Promise<T> {
+  async get<T>(url: string, params?: Record<string, string>, headers?: HeadersInit): Promise<T> {
     const target = params ? this.withQuery(url, params) : url;
     const { signal, cleanup } = this.withTimeout(undefined, ApiClient.DEFAULT_TIMEOUT_MS);
     try {
-      const res = await fetch(target, { signal });
+      const res = await fetch(target, { signal, headers });
       return this.handleResponse<T>(res);
     } catch (error) {
       if (error instanceof Error && error.name === 'AbortError') {
@@ -35,12 +35,17 @@ export class ApiClient {
     }
   }
 
-  async post<T>(url: string, body?: unknown): Promise<T> {
+  async post<T>(url: string, body?: unknown, headers?: HeadersInit): Promise<T> {
     const init: RequestInit = { method: 'POST' };
     if (body !== undefined) {
       init.headers = { 'Content-Type': 'application/json' };
       init.body = JSON.stringify(body);
     }
+    if (headers)
+      init.headers = {
+        ...(init.headers as Record<string, string> | undefined),
+        ...Object.fromEntries(new Headers(headers).entries()),
+      };
     const { signal, cleanup } = this.withTimeout(init.signal, ApiClient.DEFAULT_TIMEOUT_MS);
     init.signal = signal;
     try {
@@ -58,10 +63,73 @@ export class ApiClient {
     }
   }
 
-  async delete<T>(url: string): Promise<T> {
+  async put<T>(url: string, body: unknown, headers?: HeadersInit): Promise<T> {
+    const init: RequestInit = {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        ...Object.fromEntries(new Headers(headers).entries()),
+      },
+      body: JSON.stringify(body),
+    };
+    const { signal, cleanup } = this.withTimeout(undefined, ApiClient.DEFAULT_TIMEOUT_MS);
+    init.signal = signal;
+    try {
+      const res = await fetch(url, init);
+      return this.handleResponse<T>(res);
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') {
+        throw new Error(`Request to ${url} timed out after ${ApiClient.DEFAULT_TIMEOUT_MS}ms`, {
+          cause: error,
+        });
+      }
+      throw error;
+    } finally {
+      cleanup();
+    }
+  }
+
+  async patch<T>(url: string, body: unknown, headers?: HeadersInit): Promise<T> {
+    const init: RequestInit = {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        ...Object.fromEntries(new Headers(headers).entries()),
+      },
+      body: JSON.stringify(body),
+    };
+    const { signal, cleanup } = this.withTimeout(undefined, ApiClient.DEFAULT_TIMEOUT_MS);
+    init.signal = signal;
+    try {
+      const res = await fetch(url, init);
+      return this.handleResponse<T>(res);
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') {
+        throw new Error(`Request to ${url} timed out after ${ApiClient.DEFAULT_TIMEOUT_MS}ms`, {
+          cause: error,
+        });
+      }
+      throw error;
+    } finally {
+      cleanup();
+    }
+  }
+
+  async delete<T>(url: string, headers?: HeadersInit, body?: unknown): Promise<T> {
     const { signal, cleanup } = this.withTimeout(undefined, ApiClient.DEFAULT_TIMEOUT_MS);
     try {
-      const res = await fetch(url, { method: 'DELETE', signal });
+      const res = await fetch(url, {
+        method: 'DELETE',
+        signal,
+        headers:
+          body === undefined
+            ? headers
+            : {
+                'Content-Type': 'application/json',
+                ...Object.fromEntries(new Headers(headers).entries()),
+              },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
       return this.handleResponse<T>(res);
     } catch (error) {
       if (error instanceof Error && error.name === 'AbortError') {

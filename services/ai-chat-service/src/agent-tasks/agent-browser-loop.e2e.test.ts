@@ -6,7 +6,7 @@ import Fastify from 'fastify';
 import { expect, it, vi } from 'vitest';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -15,6 +15,7 @@ import { AgentTaskClient } from '../../../ai-e2e/src/infrastructure/agent-task-c
 import { SemanticBrowserClient } from '../../../ai-e2e/src/infrastructure/semantic-browser-client.js';
 import { AgentTaskRepository } from './repository.js';
 import { BrowserControlClient } from '../../../../integrations/browser-control-client/src/client.js';
+import { startOpenAiFixture } from '../../tests/e2e/openai-fixture-server.mjs';
 
 const TERMINAL_TASK_STATUSES = new Set([
   'completed',
@@ -59,9 +60,50 @@ it('drives real proxy Chromium through the complete ai-chat-service HTTP Harness
           '<!doctype html><title>Agent target</title><h1>Ready</h1><button data-testid="submit">Submit</button>'
         )
     );
-    targetApp.post('/v1/chat/completions', async (request) => {
+    targetApp.post('/v1/chat/completions', async (request, reply) => {
+      const body = request.body as Record<string, unknown>;
+      const tools = Array.isArray(body.tools) ? body.tools : [];
+      const hasAgentCompletion = tools.some((tool) => {
+        if (!tool || typeof tool !== 'object') return false;
+        const definition = tool as { name?: unknown; function?: { name?: unknown } };
+        return (definition.function?.name ?? definition.name) === 'submit_result';
+      });
+      if (hasAgentCompletion) {
+        const result = await deterministicDecisionCompletion(body);
+        const id = `agent-e2e-${visionRequests}-${Date.now()}`;
+        if (body.stream === true) {
+          reply.hijack();
+          reply.raw.writeHead(200, { 'content-type': 'text/event-stream' });
+          reply.raw.write(
+            `data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created: 1, model: 'decision', choices: [{ index: 0, delta: { role: 'assistant', tool_calls: result.message.tool_calls?.map((tool, index) => ({ index, ...tool })) }, finish_reason: null }] })}\n\n`
+          );
+          reply.raw.write(
+            `data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created: 1, model: 'decision', choices: [{ index: 0, delta: {}, finish_reason: result.finishReason }] })}\n\n`
+          );
+          reply.raw.write(
+            `data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created: 1, model: 'decision', choices: [], usage: result.usage })}\n\n`
+          );
+          reply.raw.end('data: [DONE]\n\n');
+          return;
+        }
+        return reply.send({
+          id,
+          object: 'chat.completion',
+          created: 1,
+          model: 'decision',
+          choices: [
+            {
+              index: 0,
+              message: { role: 'assistant', ...result.message },
+              finish_reason: result.finishReason,
+            },
+          ],
+          usage: result.usage,
+        });
+      }
+
       visionRequests += 1;
-      const prompt = collectStrings(request.body).join('\n');
+      const prompt = collectStrings(body).join('\n');
       const elementId = /\[([^\]]+)\] <button> "Submit"/u.exec(prompt)?.[1];
       if (!elementId) throw new Error('Vision request did not contain the real Submit element');
       const content = prompt.includes('web page element matcher')
@@ -473,11 +515,22 @@ it('pauses and resumes Chat at a durable checkpoint through canonical HTTP and f
     }
   );
   let aiChatProcess: ChildProcess | undefined;
+  const decisionProvider = await startOpenAiFixture({
+    credentials: { 'deterministic-test-key': 'decision' },
+    async complete() {
+      await appendFile(chatStartedPath, 'started\n', 'utf8');
+      await delay(500);
+      return {
+        message: { content: 'E2E assistant response' },
+        usage: { prompt_tokens: 5, completion_tokens: 4, total_tokens: 9 },
+      };
+    },
+  });
 
   try {
     await mkdir(dataDir, { recursive: true });
     await writeFile(chatStartedPath, '', 'utf8');
-    await writeFile(configPath, JSON.stringify(testConfig()), 'utf8');
+    await writeFile(configPath, JSON.stringify(testConfig(decisionProvider.baseUrl)), 'utf8');
     await writeFile(trustedPluginLockPath, JSON.stringify(testPluginLock(proxyUrl)), 'utf8');
     await waitForHttp(`${proxyUrl}/api/v1/health`, proxyProcess, 'proxy-adapter');
     const started = await startAiChatProcess({
@@ -670,6 +723,7 @@ it('pauses and resumes Chat at a durable checkpoint through canonical HTTP and f
   } finally {
     if (aiChatProcess) await stopChild(aiChatProcess);
     await stopChild(proxyProcess);
+    await decisionProvider.close();
     await rm(root, { recursive: true, force: true });
   }
 }, 90_000);
@@ -711,6 +765,149 @@ function collectStrings(value: unknown): string[] {
   if (typeof value === 'string') return [value];
   if (!value || typeof value !== 'object') return [];
   return Object.values(value).flatMap(collectStrings);
+}
+
+async function deterministicDecisionCompletion(body: Record<string, unknown>) {
+  const tools = Array.isArray(body.tools) ? body.tools : [];
+  const toolNames = new Set(
+    tools.map((tool) => {
+      if (!tool || typeof tool !== 'object') return '';
+      const definition = tool as { name?: unknown; function?: { name?: unknown } };
+      return String(definition.function?.name ?? definition.name ?? '');
+    })
+  );
+  if (!toolNames.has('submit_result')) {
+    return {
+      message: { content: 'E2E assistant response' },
+      usage: { prompt_tokens: 5, completion_tokens: 4, total_tokens: 9 },
+    };
+  }
+
+  const messages = Array.isArray(body.messages) ? body.messages : [];
+  const toolResults = messages.filter(
+    (message) =>
+      message && typeof message === 'object' && (message as { role?: unknown }).role === 'tool'
+  );
+  const binding = findNamedValue(messages, 'schema', 'nebula.vision-snapshot-binding/1.0');
+  const expectedCode = findNamedString(messages, 'expectedCode');
+  const turn = toolResults.length;
+  const calls = expectedCode
+    ? [
+        () =>
+          expectedCode === 'VISION_SNAPSHOT_REJECTED'
+            ? {
+                name: 'nebula__vision__analyze_page',
+                args: {
+                  binding: requireFixtureValue(binding, 'vision binding'),
+                  objective: 'Reject invalid immutable evidence',
+                },
+              }
+            : {
+                name: 'nebula__vision__resolve_target',
+                args: {
+                  binding: requireFixtureValue(binding, 'vision binding'),
+                  description:
+                    expectedCode === 'VISION_TARGET_AMBIGUOUS'
+                      ? 'Ambiguous Submit button'
+                      : 'Low confidence Submit button',
+                },
+              },
+        () => ({
+          name: 'submit_result',
+          args: {
+            result: { code: requireFixtureValue(findVisionCode(toolResults), 'vision code') },
+          },
+        }),
+      ]
+    : toolNames.has('nebula__browser_control__operation_execute')
+      ? [
+          () => ({
+            name: 'nebula__browser_control__operation_execute',
+            args: { stepId: 'navigate-target' },
+          }),
+          () => ({ name: 'submit_result', args: { result: { status: 'navigated' } } }),
+        ]
+      : [
+          () => ({
+            name: 'nebula__vision__analyze_page',
+            args: {
+              binding: requireFixtureValue(binding, 'vision binding'),
+              objective: 'Summarize the fixture page',
+            },
+          }),
+          () => ({
+            name: 'nebula__vision__resolve_target',
+            args: {
+              binding: requireFixtureValue(binding, 'vision binding'),
+              description: 'Submit button',
+            },
+          }),
+          () => ({ name: 'submit_result', args: { result: { status: 'vision-verified' } } }),
+        ];
+  const call = calls[turn]?.();
+  if (!call) throw new Error(`Unexpected deterministic Agent turn ${turn}`);
+  return {
+    message: {
+      tool_calls: [
+        {
+          id: `agent-call-${turn + 1}`,
+          type: 'function',
+          function: { name: call.name, arguments: JSON.stringify(call.args) },
+        },
+      ],
+    },
+    finishReason: 'tool_calls',
+    usage: { prompt_tokens: 5, completion_tokens: 5, total_tokens: 10 },
+  };
+}
+
+function requireFixtureValue<T>(value: T | undefined, name: string): T {
+  if (value === undefined) throw new Error(`Expected fixture ${name} was missing`);
+  return value;
+}
+
+function findNamedString(value: unknown, key: string): string | undefined {
+  if (typeof value === 'string') {
+    try {
+      return findNamedString(JSON.parse(value), key);
+    } catch {
+      return undefined;
+    }
+  }
+  if (!value || typeof value !== 'object') return undefined;
+  if (typeof (value as Record<string, unknown>)[key] === 'string')
+    return (value as Record<string, string>)[key];
+  for (const child of Array.isArray(value) ? value : Object.values(value)) {
+    const found = findNamedString(child, key);
+    if (found) return found;
+  }
+  return undefined;
+}
+
+function findNamedValue(value: unknown, key: string, expected: string): unknown {
+  if (typeof value === 'string') {
+    try {
+      return findNamedValue(JSON.parse(value), key, expected);
+    } catch {
+      return undefined;
+    }
+  }
+  if (!value || typeof value !== 'object') return undefined;
+  if ((value as Record<string, unknown>)[key] === expected) return value;
+  for (const child of Array.isArray(value) ? value : Object.values(value)) {
+    const found = findNamedValue(child, key, expected);
+    if (found) return found;
+  }
+  return undefined;
+}
+
+function findVisionCode(value: unknown): string | undefined {
+  const code = findNamedString(value, 'code');
+  return code?.startsWith('VISION_') ? code : undefined;
+}
+
+async function delay(delayMs: number): Promise<void> {
+  if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
 }
 
 async function waitForChatStarts(path: string, expectedCount: number): Promise<void> {

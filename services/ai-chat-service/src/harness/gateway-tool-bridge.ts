@@ -3,6 +3,7 @@ import { assertObjectJsonSchema, type ToolDefinition } from '@deepseek-ai/dsh-to
 import type { ToolRegistry } from '../tools/registry.js';
 import type { GatewayTool } from '../tools/types.js';
 import { modelToolName } from './model-tool-name.js';
+import { markToolCall } from '../admin/usage-instrumentation.js';
 
 const RAW_PROXY_OPERATIONS = new Set([
   'browser-control.operation_execute',
@@ -72,7 +73,14 @@ function toDshTool(tool: GatewayTool, name: string): ToolDefinition {
       render: (_args, value) => [{ type: 'text', text: String(value) }],
     },
     timeoutMs: 30_000,
-    execute: (args, exec) =>
-      tool.execute(args, { toolCallId: String(exec.callId), abortSignal: exec.signal }),
+    execute: (args, exec) => {
+      const sessionId = exec.agent ? String(exec.agent.id) : undefined;
+      markToolCall(sessionId);
+      return tool.execute(args, {
+        toolCallId: String(exec.callId),
+        abortSignal: exec.signal,
+        ...(sessionId ? { sessionId } : {}),
+      });
+    },
   };
 }
