@@ -71,6 +71,7 @@ UI 路由：`/`、`/semantic/:projectId`、`/semantic/:projectId/authoring/:vers
 - queue、verification scheduling、start/resume、lease、Agent dispatch 与重启 outbox 重放均重验授权；lease 返回后的任何重验异常回收本次控制权，网络撤销失败保留 secret 和持久 retry outbox。失效 create 收束原 attempt/task，失效 resume 保持 paused，取消/清理仍可执行；业务终态同事务过期 grant。
 - 同 hash 重新审批产生新 decision/answer/grant 并保留 immutable evaluation，旧 answer 不复活 revoked/expired grant。没有新增 revoke API/TTL；`set_files`、非 single affectedItems、不同 effect 同资源全局聚合及跨 context/locator/缩小计划复用仍未交付。
 - Authoring 候选终态在生命周期事务内将本候选仍为 open 的范围/副作用决策置 withdrawn 并递增 state version，覆盖并列审批拒绝、hard deny、失败和上下文/base revision stale；保留已回答/已应用及 answer 审计，其他候选审批不受影响。base revision stale 与 grant 失效同事务回滚/提交。
+- 候选命令路由单独使用 TypeBox 校验原始请求。拒绝候选须提交 `reason`，成功时返回 `rejected` 并保存原因，缺少原因返回 400，终态冲突或并发更新冲突返回 409。
 
 - 断线后从 snapshot + seq 恢复，不由本地百分比或 Chat 文本推断状态。
 - Project 与 semantic 工作台统一 JSON 请求入口；完整保留成功 data/meta、HTTP status 与 ApiProblem 的 code/message/retryable/correlationId/details（含未知嵌套内容），非 JSON 失败不展示服务端 HTML。
@@ -117,7 +118,5 @@ UI 路由：`/`、`/semantic/:projectId`、`/semantic/:projectId/authoring/:vers
 ## 7. 已知缺口与技术债
 
 当前无与本次 PRD 多资产 bootstrap 交付直接相关的已知缺口。跨文档登记的 pending/in-progress 项见 `docs/PRODUCT-SPEC-INDEX.md` §3.9（页面锚点运行匹配与基线采集、页面任务上下文续接、生产 UI 恢复、DOM 变化局部修复）、`services/ai-e2e/docs/service-api-event-contract.md` §3（版本作用域写路由、validate、通用资产 revision 写与 activation、deployment-profiles 管理路由）及 `services/ai-e2e/docs/target-data-model.md` §16（通用自动脱敏与 UI 证据时间线）。
-
-- Amendment `reject` 命令入口存在既有校验缺口：默认 Ajv 在 `AmendmentCommandBodySchema` 的第一个 `anyOf` 分支剥离 `reason`，第二个 reject 分支因此缺必填字段；合法形状 `{ action: 'reject', reason }` 当前返回 `400 fst_err_validation`，尚未到达业务服务。真实 HTTP 测试锁住此事实，仓储→服务测试独立验证终态/CAS 拒绝仍为 typed conflict；修复入口须另行裁决校验策略，本轮不改变 schema 或全局 Ajv。
 
 - 已知错误状态不一致（保留既有 wire，待独立裁决）：Authoring job/command/task/amendment 幂等参数漂移与 semantic revision ID 内容漂移、归档版本只读拒绝、功能脚本中文 Schema validator 失败仍为 `500 internal_error`；场景 revision 的非法 payload/calls/call 为 `400 validation_error`，未支持 `runWhen` 为 `500 internal_error`，未支持 repeat 为 `409 conflict`。这些拒绝均可沿真实仓储调用重现，API reason 回归用例锁住场景三类结果；不能因为文案或 callKey 含 `state/required/not found` 而改变结果。正常 Run/Authoring 的共享摘要/内联机密校验为 400；Project/BusinessVersion 的既有 mapper 语义保留，本轮 stub 测试不宣称 Project 合法 wire 可触发共享拒绝。

@@ -1,7 +1,7 @@
 import { CreateJobBodySchema, DecisionAnswerBodySchema, AmendmentCommandBodySchema, AuthoringCommandBodySchema } from '../../contracts/semantic-authoring.js';
-import type { FastifyPluginAsyncTypebox } from '@fastify/type-provider-typebox';
+import { TypeBoxValidatorCompiler, type FastifyPluginAsyncTypebox } from '@fastify/type-provider-typebox';
 import { Type, type Static } from '@sinclair/typebox';
-import type { FastifyRequest } from 'fastify';
+import type { FastifyRequest, FastifySchema, FastifySchemaCompiler } from 'fastify';
 import type { SemanticAuthoringService } from '../../services/semantic-authoring-service.js';
 import { ServiceError } from '../../services/service-error.js';
 import type { ApiSuccess } from '../../contracts/semantic-control.js';
@@ -352,6 +352,8 @@ const semanticAuthoringRoutes: FastifyPluginAsyncTypebox<SemanticAuthoringRoutes
   }>(
     '/authoring-amendments/:amendmentId/commands',
     {
+      // Ajv 会在尝试排队分支时删除拒绝命令的 reason，按原始请求校验联合类型。
+      validatorCompiler: TypeBoxValidatorCompiler as FastifySchemaCompiler<FastifySchema>,
       schema: {
         params: AmendmentParamsSchema,
         body: AmendmentCommandBodySchema,

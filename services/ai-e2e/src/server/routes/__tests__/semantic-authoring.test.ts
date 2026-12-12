@@ -21,7 +21,6 @@ describe('semantic authoring routes', () => {
   let db: DatabaseSync;
   let app: FastifyInstance;
   let assets: SemanticAssetRepository;
-  let service: SemanticAuthoringService;
   let fixture: ReturnType<typeof createFixture>;
 
   beforeEach(async () => {
@@ -37,7 +36,7 @@ describe('semantic authoring routes', () => {
     const versions = new BusinessVersionRepository(db);
     assets = new SemanticAssetRepository(db);
     fixture = createFixture(db, versions);
-    service = new SemanticAuthoringService(
+    const service = new SemanticAuthoringService(
       new SemanticWorkflowRepository(db),
       assets,
       new AuthoringAmendmentRepository(db, assets),
@@ -54,29 +53,48 @@ describe('semantic authoring routes', () => {
     db.close();
   });
 
+  async function createReadyAmendment(): Promise<string> {
+    const jobId = await createJob(app, fixture);
+    const threadId = await createThread(app, fixture, jobId);
+    const candidate = createModuleCandidate(
+      assets,
+      fixture,
+      fixture.module1Id,
+      fixture.module1RevisionId
+    );
+    const created = await app.inject({
+      method: 'POST',
+      url: `/api/v1/authoring-jobs/${jobId}/amendments`,
+      headers: { 'idempotency-key': 'candidate-1' },
+      payload: amendmentPayload(fixture, threadId, candidate.id, {
+        moduleId: fixture.module1Id,
+        baseRevisionId: fixture.module1RevisionId,
+        baseRevisionSha256: fixture.module1RevisionSha256,
+      }),
+    });
+    expect(created.statusCode).toBe(201);
+    return created.json().data.id;
+  }
+
+  it('requires and preserves the rejection reason on a candidate command', async () => {
+    const amendmentId = await createReadyAmendment();
+    const url = `/api/v1/authoring-amendments/${amendmentId}/commands`;
+    const missing = await app.inject({ method: 'POST', url, payload: { action: 'reject' } });
+    expect(missing.statusCode).toBe(400);
+
+    const reason = '用户在工作台拒绝候选';
+    const rejected = await app.inject({ method: 'POST', url, payload: { action: 'reject', reason } });
+    expect(rejected.statusCode).toBe(200);
+    expect(rejected.json().data).toMatchObject({
+      state: 'rejected',
+      failure: { code: 'rejected_by_user', reason },
+    });
+  });
+
   it.each(['terminal outcome', 'conditional update miss'])(
-    'keeps amendment %s as a typed service conflict and preserves the current HTTP validation gap',
+    'reports an amendment %s as an HTTP conflict',
     async (condition) => {
-      const jobId = await createJob(app, fixture);
-      const threadId = await createThread(app, fixture, jobId);
-      const candidate = createModuleCandidate(
-        assets,
-        fixture,
-        fixture.module1Id,
-        fixture.module1RevisionId
-      );
-      const created = await app.inject({
-        method: 'POST',
-        url: `/api/v1/authoring-jobs/${jobId}/amendments`,
-        headers: { 'idempotency-key': 'candidate-conflict' },
-        payload: amendmentPayload(fixture, threadId, candidate.id, {
-          moduleId: fixture.module1Id,
-          baseRevisionId: fixture.module1RevisionId,
-          baseRevisionSha256: fixture.module1RevisionSha256,
-        }),
-      });
-      expect(created.statusCode).toBe(201);
-      const amendmentId = created.json().data.id as string;
+      const amendmentId = await createReadyAmendment();
       if (condition === 'terminal outcome') {
         new AuthoringAmendmentRepository(db, assets).fail(amendmentId, { code: 'fixture_failure' });
       } else {
@@ -91,26 +109,16 @@ describe('semantic authoring routes', () => {
         headers: { 'x-correlation-id': 'amendment-conflict' },
         payload: { action: 'reject', reason: 'fixture rejection' },
       });
-      // Default Ajv removes reason while checking the first anyOf branch, so the
-      // current production route rejects before reaching the service.
-      expect(response.statusCode).toBe(400);
+      expect(response.statusCode).toBe(409);
       expect(response.json()).toMatchObject({
-        code: 'fst_err_validation',
+        code: 'conflict',
+        message:
+          condition === 'terminal outcome'
+            ? 'Terminal amendment cannot change outcome'
+            : 'Amendment state changed concurrently',
         retryable: false,
         correlationId: 'amendment-conflict',
       });
-      expect(() =>
-        service.command(amendmentId, { action: 'reject', reason: 'fixture rejection' })
-      ).toThrowError(
-        expect.objectContaining({
-          kind: 'conflict',
-          code: 'conflict',
-          message:
-            condition === 'terminal outcome'
-              ? 'Terminal amendment cannot change outcome'
-              : 'Amendment state changed concurrently',
-        })
-      );
       expect(
         db.prepare('SELECT state FROM authoring_amendments WHERE id = ?').get(amendmentId)
       ).toEqual({ state: condition === 'terminal outcome' ? 'failed' : 'candidate_ready' });
