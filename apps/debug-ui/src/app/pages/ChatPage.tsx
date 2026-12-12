@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { SessionSelector, MessageList, Composer } from '@/features/chat/components/index.js';
 import {
@@ -20,6 +20,7 @@ import {
   useChatStore,
   selectStreamingState,
   selectActiveSessionId,
+  selectSessions,
 } from '@/features/chat/store/chat.store.js';
 import type { ChatSession } from '@/features/chat/types/index.js';
 import { testIds } from '@/shared/testing/testids.js';
@@ -86,14 +87,15 @@ function toRequestUrl(path: string): string {
 }
 
 export default function ChatPage() {
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const linkedSessionId = searchParams.get('sessionId');
-  const handledLink = useRef<string | null>(null);
   const streamingState = useChatStore(selectStreamingState);
-  const activeSessionId = useChatStore(selectActiveSessionId);
-  const activeSession = useChatStore((s) =>
-    s.sessions.find((session) => session.id === s.activeSessionId)
-  );
+  const previousSessionId = useChatStore(selectActiveSessionId);
+  const sessions = useChatStore(selectSessions);
+  const activeSession =
+    sessions.find((session) => session.id === (linkedSessionId || previousSessionId)) ??
+    (linkedSessionId ? null : sessions[0]);
+  const activeSessionId = activeSession?.id ?? null;
   const liveState = useChatStore((s) =>
     s.activeSessionId ? s.activityBySession[s.activeSessionId]?.state : undefined
   );
@@ -108,6 +110,8 @@ export default function ChatPage() {
   const [notice, setNotice] = useState('');
   const { data: configData } = useConfig();
   const { data: sessionsData, isFetching: isFetchingSessions } = useSessions();
+  const feedback =
+    linkedSessionId && sessionsData && !activeSession ? '关联的会话已移除或不可用' : notice;
   const sseEnabled =
     Boolean(activeSessionId) &&
     typeof EventSource !== 'undefined' &&
@@ -123,29 +127,20 @@ export default function ChatPage() {
   }, [isFetchingSessions, setIsLoadingSessions]);
 
   useEffect(() => {
-    if (!sessionsData) {
-      return;
-    }
+    if (sessionsData) setSessions(extractSessions(sessionsData));
+  }, [sessionsData, setSessions]);
 
-    const normalizedSessions = extractSessions(sessionsData);
-    const currentActiveSessionId = useChatStore.getState().activeSessionId;
-    setSessions(normalizedSessions);
+  useEffect(() => {
+    setActiveSession(activeSessionId);
+  }, [activeSessionId, setActiveSession]);
 
-    if (linkedSessionId && handledLink.current !== linkedSessionId) {
-      handledLink.current = linkedSessionId;
-      const target = normalizedSessions.find((session) => session.id === linkedSessionId);
-      setActiveSession(target?.id ?? null);
-      setNotice(target ? '' : '关联的会话已移除或不可用');
-      return;
-    }
-    if (!linkedSessionId) handledLink.current = null;
-    if (
-      !currentActiveSessionId ||
-      !normalizedSessions.some((session) => session.id === currentActiveSessionId)
-    ) {
-      setActiveSession(normalizedSessions[0]?.id ?? null);
-    }
-  }, [sessionsData, linkedSessionId, setActiveSession, setSessions]);
+  const selectSession = (id: string | null) => {
+    const next = new URLSearchParams(searchParams);
+    if (id) next.set('sessionId', id);
+    else next.delete('sessionId');
+    setSearchParams(next, { replace: true });
+    setNotice('');
+  };
 
   const handleCreateSession = async () => {
     const defaults = getDefaultChatConfig(configData);
@@ -171,7 +166,7 @@ export default function ChatPage() {
       const session = normalizeSession(created.session);
       if (session) {
         addSession(session);
-        setActiveSession(session.id);
+        selectSession(session.id);
       }
 
       await queryClient.invalidateQueries({ queryKey: queryKeys.sessions.all });
@@ -202,13 +197,13 @@ export default function ChatPage() {
   const handleDeleteSession = async () => {
     if (!activeSessionId) return;
 
-    removeSession(activeSessionId);
-
     try {
-      await fetch(toRequestUrl(apiChatSession(activeSessionId)), { method: 'DELETE' });
+      await apiClient.delete(apiChatSession(activeSessionId));
+      if (useChatStore.getState().activeSessionId === activeSessionId) selectSession(null);
+      removeSession(activeSessionId);
       await queryClient.invalidateQueries({ queryKey: queryKeys.sessions.all });
-    } catch (error) {
-      console.error('Failed to delete session', error);
+    } catch {
+      setNotice('删除会话失败，请稍后重试');
     }
   };
 
@@ -268,7 +263,7 @@ export default function ChatPage() {
       <div className={styles.header}>
         <div className={styles.headerLeft}>
           <div className={styles.sessionSelectorWrapper}>
-            <SessionSelector />
+            <SessionSelector onSelect={selectSession} />
           </div>
         </div>
         <div className={styles.headerRight}>
@@ -336,9 +331,9 @@ export default function ChatPage() {
           </div>
         )}
       </div>
-      {notice && (
+      {feedback && (
         <div role="status" className={styles.pausingFeedback}>
-          {notice}
+          {feedback}
         </div>
       )}
 

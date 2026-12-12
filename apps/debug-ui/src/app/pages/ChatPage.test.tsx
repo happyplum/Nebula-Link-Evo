@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AGENT_STREAM_SNAPSHOT_SCHEMA } from '@nebula-link-evo/shared/types/agent-stream';
 import ChatPage from './ChatPage.js';
@@ -13,12 +13,14 @@ import { useConfig } from '@/features/config/api/config.queries.js';
 vi.mock('@/features/chat/hooks/useChatStream.js', () => ({ useChatStream: vi.fn() }));
 vi.mock('@/shared/query/hooks.js', () => ({ useSessions: vi.fn() }));
 vi.mock('@/features/config/api/config.queries.js', () => ({ useConfig: vi.fn() }));
-vi.mock('@/shared/api/client.js', () => ({ apiClient: { post: vi.fn(), patch: vi.fn() } }));
+vi.mock('@/shared/api/client.js', () => ({
+  apiClient: { post: vi.fn(), patch: vi.fn(), delete: vi.fn() },
+}));
 vi.mock('@/shared/query/query-client.js', () => ({
   queryClient: { invalidateQueries: vi.fn() },
 }));
-vi.mock('@/features/chat/components/index.js', () => ({
-  SessionSelector: () => <div>会话选择器</div>,
+vi.mock('@/features/chat/components/index.js', async () => ({
+  ...(await import('@/features/chat/components/SessionSelector.js')),
   MessageList: () => <div>活动列表</div>,
   Composer: ({ onDeleteSession }: { onDeleteSession?: () => void }) => (
     <button type="button" onClick={onDeleteSession}>
@@ -30,11 +32,10 @@ vi.mock('@/features/chat/components/index.js', () => ({
 const occurredAt = '2026-08-27T08:00:00.000Z';
 
 function renderChat(path = '/chat') {
-  return render(
-    <MemoryRouter initialEntries={[path]}>
-      <ChatPage />
-    </MemoryRouter>
-  );
+  const router = createMemoryRouter([{ path: '/chat', element: <ChatPage /> }], {
+    initialEntries: [path],
+  });
+  return { ...render(<RouterProvider router={router} />), router };
 }
 
 function setStreamState(state: 'streaming' | 'paused' | 'failed') {
@@ -82,7 +83,7 @@ describe('ChatPage', () => {
 
     await waitFor(() => expect(useChatStore.getState().activeSessionId).toBe('session-1'));
     expect(useChatStream).toHaveBeenLastCalledWith({ sessionId: 'session-1', enabled: true });
-    expect(screen.getByText('会话选择器')).toBeInTheDocument();
+    expect(screen.getByRole('combobox')).toHaveValue('session-1');
     expect(screen.getByText('活动列表')).toBeInTheDocument();
   });
 
@@ -123,8 +124,30 @@ describe('ChatPage', () => {
     expect(await screen.findByText('会话已切换到配置版本 4')).toBeInTheDocument();
   });
 
+  it('切换会话后刷新仍打开所选会话，保留其他参数且不新增历史记录', async () => {
+    vi.mocked(useSessions).mockReturnValue({
+      data: [
+        { id: 'first', title: '原会话' },
+        { id: 'second', title: '目标会话' },
+      ],
+      isFetching: false,
+    } as unknown as ReturnType<typeof useSessions>);
+    const { router, unmount } = renderChat('/chat?sessionId=first&keep=1');
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'second' } });
+    await waitFor(() => expect(useChatStore.getState().activeSessionId).toBe('second'));
+    expect(router.state.historyAction).toBe('REPLACE');
+    const { search } = router.state.location;
+    expect(search).toBe('?sessionId=second&keep=1');
+
+    unmount();
+    useChatStore.getState().reset();
+    renderChat('/chat' + search);
+    expect(screen.getByRole('combobox')).toHaveValue('second');
+    expect(useChatStream).toHaveBeenLastCalledWith({ sessionId: 'second', enabled: true });
+  });
+
   it('创建会话时使用决策模型配置并选中新会话', async () => {
-    renderChat();
+    const { router } = renderChat('/chat?sessionId=session-1');
     fireEvent.click(screen.getByTitle('新建会话'));
 
     await waitFor(() =>
@@ -134,7 +157,8 @@ describe('ChatPage', () => {
         model: 'gpt-test',
       })
     );
-    expect(useChatStore.getState().activeSessionId).toBe('session-2');
+    await waitFor(() => expect(useChatStore.getState().activeSessionId).toBe('session-2'));
+    expect(router.state.location.search).toBe('?sessionId=session-2');
     expect(queryClient.invalidateQueries).toHaveBeenCalled();
   });
 
@@ -158,7 +182,7 @@ describe('ChatPage', () => {
   });
 
   it('提供暂停、恢复、打断、取消和删除控制', async () => {
-    renderChat();
+    const { router } = renderChat('/chat?sessionId=session-1&keep=1');
     await waitFor(() => expect(useChatStore.getState().activeSessionId).toBe('session-1'));
     act(() => setStreamState('streaming'));
 
@@ -174,13 +198,16 @@ describe('ChatPage', () => {
     fireEvent.click(screen.getByRole('button', { name: /取消/ }));
     fireEvent.click(screen.getByRole('button', { name: '删除当前会话' }));
 
-    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(5));
-    expect(useChatStore.getState().activeSessionId).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(4);
+    expect(apiClient.delete).toHaveBeenCalledWith('/api/v1/chat/sessions/session-1');
+    await waitFor(() => expect(useChatStore.getState().activeSessionId).toBeNull());
+    expect(router.state.location.search).toBe('?keep=1');
   });
 
   it('控制请求失败时保留可恢复界面且不遗留暂停反馈', async () => {
     vi.mocked(fetch).mockRejectedValue(new Error('network'));
-    renderChat();
+    vi.mocked(apiClient.delete).mockRejectedValueOnce(new Error('network'));
+    const { router } = renderChat('/chat?sessionId=session-1');
     await waitFor(() => expect(useChatStore.getState().activeSessionId).toBe('session-1'));
     act(() => setStreamState('streaming'));
     fireEvent.click(screen.getByRole('button', { name: /暂停/ }));
@@ -193,6 +220,9 @@ describe('ChatPage', () => {
     act(() => setStreamState('streaming'));
     fireEvent.click(screen.getByRole('button', { name: /取消/ }));
     fireEvent.click(screen.getByRole('button', { name: '删除当前会话' }));
-    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(5));
+    expect(fetch).toHaveBeenCalledTimes(4);
+    expect(await screen.findByText('删除会话失败，请稍后重试')).toBeInTheDocument();
+    expect(useChatStore.getState().activeSessionId).toBe('session-1');
+    expect(router.state.location.search).toBe('?sessionId=session-1');
   });
 });

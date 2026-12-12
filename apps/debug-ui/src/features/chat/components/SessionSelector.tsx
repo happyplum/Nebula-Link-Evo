@@ -3,22 +3,16 @@ import { useChatStore, selectSessions, selectActiveSessionId } from '../store/ch
 import { testIds } from '@/shared/testing/testids.js';
 import styles from './SessionSelector.module.css';
 
-export const SessionSelector: React.FC = () => {
+export const SessionSelector: React.FC<{ onSelect: (id: string) => void }> = ({ onSelect }) => {
   const sessions = useChatStore(selectSessions);
   const activeSessionId = useChatStore(selectActiveSessionId);
-  const setActiveSession = useChatStore((s) => s.setActiveSession);
-
-  const handleChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
-    const value = e.target.value;
-    setActiveSession(value === '' ? null : value);
-  };
 
   return (
     <div className={styles.container}>
       <select
         className={styles.select}
         value={activeSessionId || ''}
-        onChange={handleChange}
+        onChange={(event) => onSelect(event.target.value)}
         data-testid={testIds.sessionSelector}
       >
         <option value="" disabled>

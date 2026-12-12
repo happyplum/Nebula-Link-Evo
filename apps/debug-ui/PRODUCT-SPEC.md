@@ -21,7 +21,7 @@
 | 全部前端代码（React 19 + Vite + CSS Modules + Zustand + TanStack Query）              | `ai-chat-service` :3001 的 Chat SSE 与 control API                            | 后端逻辑                                             |
 | 6 大 feature 模块（layout / runtime / chat / playwright-control / config / liveview） | `proxy-adapter` :3000 的 browser debug REST + MJPEG + DOM 快照 + debug stream | 浏览器引擎、AI provider、MCP Server                  |
 | E2E 测试（`e2e/`，Playwright）                                                        | `@nebula-link-evo/shared` 类型                                                | 任何后端业务逻辑                                     |
-| App Shell（HashRouter、routes、layout）                                               |                                                                               | `services/proxy-adapter/src/static/debug/` 历史路径（已废弃） |
+| App Shell（HashRouter、routes、layout）与 Chat 会话选择的地址同步                      |                                                                               | `services/proxy-adapter/src/static/debug/` 历史路径（已废弃） |
 | Zustand stores（layout / runtime / chat / playwright-control）                        |                                                                               | Tailwind / CSS-in-JS（仅用 CSS Modules）             |
 |                                                                                       |                                                                               | SSR / server components / 宽泛路由或组件代码分割     |
 
@@ -74,7 +74,7 @@
 | `/`（DebugPage）                     | Monitor（MonitorSidebarShell + MonitorMainShell）                                                                 | shipped | `proxy-adapter` :3000（debug stream、MJPEG、DOM 快照）    | 监控浏览器状态、AI 分析结果   |
 | `/`（DebugPage → Control 标签）      | Control（BrowserBasicShell + PageInteractionShell + OperationLogsShell + DomElementsTable + SelectedElementCard） | shipped | `proxy-adapter` :3000（playwright control、DOM elements） | 浏览器控制台                  |
 | `/chat`（ChatPage）                  | comfortable Agent 活动面板                                                                                         | shipped | `ai-chat-service` :3001（Agent Stream SSE、control）      | snapshot/live 唯一呈现源       |
-| `/chat?sessionId=<id>`               | 指定 Chat session                                                                                                  | shipped | `ai-chat-service` :3001                                  | 可从调用记录按 sessionId 返回；Chat 也可跳到带相同 sessionId 的调用页 |
+| `/chat?sessionId=<id>`               | 指定 Chat session，切换或新建时替换地址中的 sessionId，刷新保留选择。删除成功后清除该编号，失败时保留会话并提示 | shipped | `ai-chat-service` :3001                                  | 可从调用记录按 sessionId 返回；Chat 也可跳到带相同 sessionId 的调用页 |
 | `/overview`（管理总览）              | 网关总览与跨项目待处理事项，数量和最近 6 项同步刷新，按类型提供“处理决策”或“查看证据”入口                               | shipped | ai-chat-service 管理 API + ai-e2e attention API           | 管理首页                         |
 | `/providers`（供应商与模型）         | Provider、模型与凭据状态                                                                                              | shipped | ai-chat-service 管理 API                                  | 凭据仅显示状态                   |
 | `/routing`（模型路由）               | 决策/视觉主备线路与运行参数                                                                                            | shipped | ai-chat-service 管理 API                                  | 通过草稿验证与发布               |
@@ -122,7 +122,7 @@
 | 集中式 testid                                            | shared/testing/testids                                     | shipped | `testids.test.ts`                                                    | shared/testing     |
 | 配置面板（health、MCP tools、public AI config、AI test） | features/config                                            | shipped | parity 测试                                                          | config             |
 | AI 网关管理工作台（overview/providers/routing/calls/settings） | features/admin                                         | shipped | 管理页面与服务端管理 API                                           | admin              |
-| Chat 与调用记录按 sessionId 双向跳转及配置版本显示             | app/pages/ChatPage、features/admin/CallUsagePage       | shipped | sessionId query 参数                                               | chat/admin         |
+| Chat 刷新恢复所选会话、与调用记录双向跳转及配置版本显示       | app/pages/ChatPage、features/admin/CallUsagePage       | shipped | sessionId query 参数、`ChatPage.test.tsx`                           | chat/admin         |
 | Chat 空闲时显式切换为当前发布的决策模型                        | app/pages/ChatPage                                    | shipped | session config revision 与状态门禁                                  | chat               |
 
 ---

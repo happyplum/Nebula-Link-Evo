@@ -17,7 +17,7 @@ vi.mock('../../store/chat.store.js', () => ({
 }));
 
 describe('SessionSelector', () => {
-  const mockSetActiveSession = vi.fn();
+  const onSelect = vi.fn();
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -29,12 +29,11 @@ describe('SessionSelector', () => {
           { id: 'session-2', title: 'Second Session' },
         ];
       if (selector.name === 'selectActiveSessionId') return 'session-1';
-      return mockSetActiveSession;
     });
   });
 
   it('renders sessions in dropdown', () => {
-    render(<SessionSelector />);
+    render(<SessionSelector onSelect={onSelect} />);
 
     const select = screen.getByTestId(testIds.sessionSelector);
     expect(select).toBeInTheDocument();
@@ -44,12 +43,12 @@ describe('SessionSelector', () => {
     expect(screen.getByText('Second Session')).toBeInTheDocument();
   });
 
-  it('calls setActiveSession on change', () => {
-    render(<SessionSelector />);
+  it('reports the selected session on change', () => {
+    render(<SessionSelector onSelect={onSelect} />);
 
     const select = screen.getByTestId(testIds.sessionSelector);
     fireEvent.change(select, { target: { value: 'session-2' } });
 
-    expect(mockSetActiveSession).toHaveBeenCalledWith('session-2');
+    expect(onSelect).toHaveBeenCalledWith('session-2');
   });
 });
