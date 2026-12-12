@@ -200,7 +200,7 @@
 }
 .summaryGrid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr)) minmax(190px, 1.5fr);
   gap: 12px;
 }
 .summaryCard {
@@ -351,28 +351,21 @@
   min-width: 0;
 }
 .attentionTitle {
-  overflow: hidden;
+  overflow-wrap: anywhere;
   color: #dfe6f0;
   font-size: 12px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .attentionMeta {
   margin-top: 3px;
   color: #78869a;
   font-size: 10px;
 }
-.attentionQuestion {
-  margin: 6px 0 0;
-  color: #aab5c5;
-  font-size: 11px;
-}
 .attentionActions {
   display: flex;
+  align-items: center;
   gap: 13px;
   white-space: nowrap;
 }
-.attentionActions a,
 .textLink {
   color: #9eaff5;
   font-size: 11px;
@@ -1041,6 +1034,9 @@ a:focus-visible {
   }
   .summaryGrid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .summaryCard:last-child {
+    grid-column: 1 / -1;
   }
   .settingsGrid {
     grid-template-columns: repeat(2, minmax(0, 1fr));

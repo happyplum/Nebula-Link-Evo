@@ -1,11 +1,11 @@
 import { useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { Link, NavLink, Outlet, useLocation, useSearchParams } from 'react-router-dom';
 import { adminApi } from '../api/admin.js';
 import { ApiError, apiClient } from '@/shared/api/client.js';
 import { useAdminOverview } from '../hooks/useAdminOverview.js';
 import { useConfigDraft } from '../hooks/useConfigDraft.js';
-import type { AdminConfig, AdminConfigDraft, AdminPageId } from '../types.js';
+import type { AdminConfig, AdminConfigDraft, AdminPageId, E2EAttentionResponse } from '../types.js';
 import { CallUsagePage } from './CallUsagePage.js';
 import { McpManagementPage } from './McpManagementPage.js';
 import { ProviderManagementPage } from './ProviderManagementPage.js';
@@ -148,9 +148,10 @@ function OverviewPage() {
     retry: 1,
   });
   const attention = useQuery({
-    queryKey: ['admin', 'e2e', 'attention', 0],
-    queryFn: () => adminApi.attention({ limit: '1', offset: '0' }),
+    queryKey: ['admin', 'e2e', 'attention', 6],
+    queryFn: () => adminApi.attention({ limit: '6', offset: '0' }),
   });
+  const refreshing = [ai, proxy, e2e, attention].some((query) => query.isRefetching);
   const recovery = useMutation({ mutationFn: adminApi.recoverDeployment });
   const [recoveryMessage, setRecoveryMessage] = useState('');
   const data = ai.data;
@@ -205,8 +206,13 @@ function OverviewPage() {
             <h2>服务状态</h2>
             <p>各服务独立读取，单个服务不可用时仍可访问其他工作区。</p>
           </div>
-          <button className={styles.ghostButton} type="button" onClick={refreshAll}>
-            刷新状态
+          <button
+            className={styles.ghostButton}
+            type="button"
+            onClick={refreshAll}
+            disabled={refreshing}
+          >
+            {refreshing ? '刷新中…' : '刷新状态'}
           </button>
         </div>
         <div className={styles.serviceStatusGrid}>
@@ -309,7 +315,7 @@ function OverviewPage() {
           </div>
         )}
       </section>
-      <AttentionList />
+      <AttentionList query={attention} />
       <div className={styles.quickLinks}>
         <NavLink to="/providers">
           管理供应商 <span aria-hidden="true">→</span>
@@ -368,11 +374,7 @@ function ServiceStatusCard({
   );
 }
 
-function AttentionList() {
-  const query = useQuery({
-    queryKey: ['admin', 'e2e', 'attention', 6],
-    queryFn: () => adminApi.attention({ limit: '6', offset: '0' }),
-  });
+function AttentionList({ query }: { query: UseQueryResult<E2EAttentionResponse> }) {
   if (query.isPending)
     return (
       <section className={styles.panel}>
@@ -393,16 +395,15 @@ function AttentionList() {
         </div>
       </section>
     );
-  const items = query.data.data.items;
+  const { items, total } = query.data.data;
   return (
     <section className={styles.panel}>
       <div className={styles.panelHeading}>
         <div>
           <h2>待处理</h2>
           <p>
-            {query.data.data.total
-              ? `共 ${query.data.data.total} 项需要查看`
-              : '跨项目运行失败与待决策事项'}
+            {total ? `共 ${total} 项需要查看` : '跨项目运行失败与待决策事项'}
+            {total > items.length && `，显示最近 ${items.length} 项`}
           </p>
         </div>
         <NavLink to="/calls" className={styles.textLink}>
@@ -416,7 +417,7 @@ function AttentionList() {
           {items.map((item) => (
             <article
               className={styles.attentionRow}
-              key={`${item.contextType}-${item.contextId}-${item.kind}`}
+              key={`${item.kind}:${item.decisionId ?? item.contextId}`}
             >
               <span
                 className={
@@ -424,16 +425,19 @@ function AttentionList() {
                 }
               />
               <div className={styles.attentionContent}>
-                <div className={styles.attentionTitle}>{item.title}</div>
+                <div className={styles.attentionTitle}>{item.question ?? item.title}</div>
                 <div className={styles.attentionMeta}>
                   {item.projectName} · {item.kind === 'open_decision' ? '等待决策' : '运行失败'} ·{' '}
                   {formatDateTime(item.createdAt)}
                 </div>
-                {item.question && <p className={styles.attentionQuestion}>{item.question}</p>}
               </div>
               <div className={styles.attentionActions}>
-                <a href={item.modelCallsUrl}>查看模型调用</a>
-                <a href={item.workspaceUrl}>打开工作台</a>
+                <a href={item.modelCallsUrl} className={styles.textLink}>
+                  查看模型调用
+                </a>
+                <a href={item.workspaceUrl} className={styles.secondaryButton}>
+                  {item.kind === 'open_decision' ? '处理决策' : '查看证据'}
+                </a>
               </div>
             </article>
           ))}

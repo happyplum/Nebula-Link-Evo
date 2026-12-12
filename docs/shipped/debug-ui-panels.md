@@ -5,6 +5,7 @@ debug-ui 的监控工作台：Monitor（监控）、Control（控制）、AI（�
 - [shipped] App Shell：`apps/debug-ui/src/main.tsx`、`apps/debug-ui/src/app/`（App、routes、layout）。HashRouter，路由：`/` → DebugPage、`/chat` → ChatPage。base path `/debug/`。
 - [shipped] 管理工作台：`/#/overview`、`/#/providers`、`/#/routing`、`/#/calls`、`/#/settings`（浏览器地址分别为 `/debug/#/...`）；提供总览、供应商/模型、决策与视觉路由、调用 Token、MCP 与配置版本管理。History / Interactions 调试活动页仍未实现。
 - [shipped] Admin provider 编辑页独立位于 `features/admin/components/ProviderManagementPage.tsx`；通用 config editor/rebase 纯逻辑收敛于 `features/admin/lib/config-editors.ts`，overview 显示服务状态及部署恢复入口。
+- [shipped] 总览的待处理数量与列表共用一次 `attention?limit=6&offset=0` 查询。“刷新状态”同步更新两处。待决策和失败运行分别显示“处理决策”和“查看证据”，沿用服务端提供的工作台链接。
 - [shipped] Chat 与调用页按 `sessionId` 双向跳转；Chat 显示该 session 固定的配置 revision，并仅在 idle/completed/cancelled 状态允许显式切换至当前发布的决策模型。
 - [shipped] 同源管理入口由 `tools/admin-host.mjs` 提供：根 `/` 重定向 `/debug/#/overview`，`/debug/` 提供此 UI，`/ai-e2e/` 代理既有工作台；管理 API 经同源转发到 ai-chat-service，E2E attention 路由优先转发 ai-e2e。开发时由 Vite 配置同样的路径映射。
 - [shipped] Monitor 面板（MonitorSidebarShell + MonitorMainShell）：`apps/debug-ui/src/features/runtime/`。数据源：proxy-adapter :3000（debug stream、MJPEG、DOM 快照）。
