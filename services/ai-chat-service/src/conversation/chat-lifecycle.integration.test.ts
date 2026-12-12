@@ -1,3 +1,4 @@
+import Fastify from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SessionEvent, TurnEndReason } from '@deepseek-ai/dsh-session';
 import type { ResolvedConfig } from '../config/schema.js';
@@ -5,6 +6,7 @@ import { ConversationDatabase } from '../db/ConversationDatabase.js';
 import { HarnessProjectionStore } from '../harness/projection-store.js';
 import { HarnessRunScheduler } from '../harness/run-scheduler.js';
 import type { HarnessRuntime, HarnessSessionHandle } from '../harness/index.js';
+import streamRoutes from '../plugins/api/chat-stream.js';
 import { ChatSessionController } from '../services/chat-session-controller.js';
 import { ConversationJobQueue } from '../services/conversation-job-queue.js';
 import { ChatHandler } from './chat-handler.js';
@@ -85,6 +87,7 @@ function fixture(
   const queue = new ConversationJobQueue(controller, hub, scheduler, admission);
   return {
     db,
+    manager,
     controller,
     scheduler,
     handler,
@@ -115,6 +118,56 @@ async function enqueue(f: ReturnType<typeof fixture>) {
 }
 
 describe('Chat lifecycle across Handler, Queue, Controller and SQLite', () => {
+  it('reconnects past 10,000 events with the full reply and the next live delta', async () => {
+    const { manager, handler, controller } = fixture();
+    const hub = handler.getSessionEventHub();
+    const append = (delta: string) =>
+      hub.persistAndPublish('chat', {
+        type: 'content.delta',
+        turnId: 'reply',
+        sectionId: 'answer',
+        occurredAt: '2026-08-27T00:00:00Z',
+        delta,
+      });
+    for (let i = 0; i < 10_000; i++) append('x');
+    append('end');
+
+    const app = Fastify();
+    app.decorate('conversationManager', manager);
+    app.decorate('chatHandler', handler);
+    app.decorate('chatSessionController', controller);
+    await app.register(streamRoutes);
+    const address = await app.listen({ host: '127.0.0.1', port: 0 });
+    const abort = new AbortController();
+    try {
+      const response = await fetch(`${address}/chat/stream`, {
+        headers: { 'Last-Event-ID': '9999' },
+        signal: abort.signal,
+      });
+      if (!response.body) throw new Error('Missing Chat stream');
+      const reader = response.body.getReader();
+      const readFrame = async () => {
+        let frame = '';
+        while (!frame.includes('\n\n')) {
+          const chunk = await reader.read();
+          if (chunk.done) throw new Error('Chat stream ended before the frame');
+          frame += new TextDecoder().decode(chunk.value);
+        }
+        return frame;
+      };
+      const first = await readFrame();
+      expect(first).toContain('event: agent_stream.snapshot\nid: 10001\n');
+      expect(first).toContain(`"markdown":"${'x'.repeat(10_000)}end"`);
+      append('live');
+      const next = await readFrame();
+      expect(next).toContain('event: agent_stream.event\nid: 10002\n');
+      expect(next).toContain('"delta":"live"');
+    } finally {
+      abort.abort();
+      await app.close();
+    }
+  });
+
   it('retries once with one run ID while keeping running, then clears its diagnostic', async () => {
     const states: string[] = [];
     const ids: (string | undefined)[] = [];

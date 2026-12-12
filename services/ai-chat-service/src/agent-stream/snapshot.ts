@@ -1,6 +1,6 @@
 import {
   createEmptyAgentStream,
-  replayAgentStream,
+  reduceAgentStream,
   type AgentStreamEventV1,
   type AgentStreamSnapshotV1,
   type AgentStreamState,
@@ -11,7 +11,7 @@ import type { Message } from '../db/types.js';
 export function buildChatAgentStreamSnapshot(
   streamId: string,
   messages: readonly Message[],
-  events: readonly AgentStreamEventV1[],
+  events: Iterable<AgentStreamEventV1>,
   state: AgentStreamState
 ): AgentStreamSnapshotV1 {
   const turns = messages
@@ -39,7 +39,8 @@ export function buildChatAgentStreamSnapshot(
       };
     });
 
-  const snapshot = replayAgentStream({ ...createEmptyAgentStream(streamId), turns }, events);
+  let snapshot: AgentStreamSnapshotV1 = { ...createEmptyAgentStream(streamId), turns };
+  for (const event of events) snapshot = reduceAgentStream(snapshot, event);
   return { ...snapshot, state, generatedAt: new Date().toISOString() };
 }
 

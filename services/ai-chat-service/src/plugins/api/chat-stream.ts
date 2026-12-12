@@ -37,11 +37,10 @@ async function buildSnapshot(
   const runtimeState = pending.some((job) => job.status === 'queued')
     ? 'streaming'
     : mapChatRuntimeStateToAgentStreamState(runtime.status);
-  const events = await chatHandler.getSessionEventsDAO().getEventsAfter(sessionId, 0);
   return buildChatAgentStreamSnapshot(
     sessionId,
     conversationManager.getMessages(sessionId),
-    events,
+    chatHandler.getSessionEventsDAO().iterateEvents(sessionId),
     runtimeState
   );
 }

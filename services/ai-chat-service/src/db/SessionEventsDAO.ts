@@ -14,19 +14,8 @@ interface BufferedEvent {
   readonly reject: (error: Error) => void;
 }
 
-interface SessionEventRow {
-  readonly id: number;
-  readonly session_id: string;
-  readonly seq: number;
-  readonly event_type: string;
-  readonly payload: string;
-  readonly created_at: string;
-  readonly ttl_expires_at: string | null;
-}
-
 const FLUSH_INTERVAL_MS = 100;
 const FLUSH_THRESHOLD = 50;
-const MAX_REPLAY_LIMIT = 10000;
 
 // allow: SIZE_OK — T6 keeps SessionEventsDAO method parity with the existing proxy DAO; split after T7 consumers move here.
 
@@ -149,35 +138,21 @@ export class SessionEventsDAO {
     return seq;
   }
 
-  async getEventsAfter(
-    sessionId: string,
-    lastSeq: number,
-    limit: number = MAX_REPLAY_LIMIT
-  ): Promise<AgentStreamEventV1[]> {
-    const clampedLimit = Math.min(limit, MAX_REPLAY_LIMIT);
-    const minSeq = this.getMinSeq(sessionId);
-    const effectiveLastSeq = minSeq !== null && lastSeq < minSeq ? minSeq - 1 : lastSeq;
+  *iterateEvents(sessionId: string): Iterable<AgentStreamEventV1> {
     const stmt = this.db.prepare(
-      `SELECT * FROM session_events
-       WHERE session_id = ? AND event_type = 'agent_stream.event' AND seq > ?
-       ORDER BY seq ASC
-       LIMIT ?`
+      `SELECT seq, payload FROM session_events
+       WHERE session_id = ? AND event_type = 'agent_stream.event'
+       ORDER BY seq ASC`
     );
-    const rows = stmt.all(
-      sessionId,
-      effectiveLastSeq,
-      clampedLimit
-    ) as unknown as SessionEventRow[];
-    return rows.map((row) => this.rowToEvent(row));
-  }
-
-  getMinSeq(sessionId: string): number | null {
-    const stmt = this.db.prepare(
-      `SELECT MIN(seq) as min_seq FROM session_events
-       WHERE session_id = ? AND event_type = 'agent_stream.event'`
-    );
-    const row = stmt.get(sessionId) as { readonly min_seq: number | null };
-    return row.min_seq;
+    for (const row of stmt.iterate(sessionId)) {
+      const payload = JSON.parse(row.payload as string) as Record<string, unknown>;
+      yield {
+        schema: AGENT_STREAM_EVENT_SCHEMA,
+        streamId: sessionId,
+        seq: row.seq,
+        ...payload,
+      } as AgentStreamEventV1;
+    }
   }
 
   getLastSeq(sessionId: string): number | null {
@@ -376,15 +351,5 @@ export class SessionEventsDAO {
     const seq = counter;
     this.sessionSeqCounters.set(sessionId, counter + 1);
     return seq;
-  }
-
-  private rowToEvent(row: SessionEventRow): AgentStreamEventV1 {
-    const payload = JSON.parse(row.payload) as Record<string, unknown>;
-    return {
-      schema: AGENT_STREAM_EVENT_SCHEMA,
-      streamId: row.session_id,
-      seq: row.seq,
-      ...payload,
-    } as AgentStreamEventV1;
   }
 }

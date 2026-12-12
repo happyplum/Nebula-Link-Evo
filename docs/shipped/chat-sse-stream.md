@@ -4,7 +4,7 @@ ai-chat-service 从已持久 DSH 事实投影统一、脱敏、可恢复的 Agen
 
 - [shipped] Chat SSE 只发送 `agent_stream.snapshot` 和 `agent_stream.event`；连接先发送完整 snapshot，再续单调 live event。
 - [shipped] provider chunk、Skill/Tool 生命周期和中间答复必须先进入 durable DSH/SQLite 投影，再由 SessionEventHub 广播；未提交 chunk 不进入 UI。公开事件 allocator 在投影提交后从最后 committed seq + 1 继续，旧 seq 通知不回退计数，queue 收尾事件与 DSH 投影共享单调序号。
-- [shipped] snapshot 先由消息映射用户/assistant turns，再直接调用 shared 纯 replay 重建 content、reasoning 摘要、activity 与终态；最终持久 state 覆盖顶层状态、generatedAt 使用当前时间，本地 applyEvent 已退出；连接期间以 bootstrap buffer 消除 snapshot/live 竞态。
+- [shipped] snapshot 先由消息映射用户/assistant turns，再按 seq 逐条读取会话中保留的全部公开事件，通过 shared `reduceAgentStream` 重建 content、reasoning 摘要、activity 与终态。超过 10,000 条事件仍回放至最后一条。持久 state 覆盖顶层状态，generatedAt 使用当前时间。连接期间以 bootstrap buffer 消除 snapshot/live 竞态。
 - [shipped] reasoning 默认只输出确定性阶段摘要；Tool/Skill 只输出脱敏名称、状态、摘要、固定版本/hash、预算和 artifact 引用。摘要最多 4 KiB，不输出原始 Skill 指令、secret、lease token 或超大 Tool 结果。
 - [shipped] 连接由 shared `SnapshotFirstSseWriter` 驱动：bootstrap 期最多缓冲 256 条事件，溢出即关闭连接（客户端从 snapshot 重建）；live 阶段按 seq 去重，15s 心跳 `:heartbeat`，连接 5 分钟超时主动断开，不再保留本地每写 5 秒超时的 `services/sse-writer.ts`。
 - [shipped] 公开消息历史读取入口不存在；POST 仍异步提交用户消息。会话 CRUD、删除 saga 与 pause/resume/interrupt/cancel 保持 canonical 路由；列表/详情/status/snapshot 直接消费本应用 controller 读取的 sessions_state，无内存优先状态合并。
