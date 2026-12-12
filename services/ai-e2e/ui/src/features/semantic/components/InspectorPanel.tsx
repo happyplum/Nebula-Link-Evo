@@ -502,6 +502,27 @@ function DiffPane({
   );
 }
 
+const evidenceLabels: Record<string, string> = {
+  operation_result: '浏览器操作',
+  screenshot: '页面截图',
+  annotated_screenshot: '标注截图',
+  dom_snapshot: '页面结构',
+  assertion_result: '断言结果',
+  agent_audit: 'Agent 执行记录',
+  console_meta: '控制台记录',
+  network_meta: '网络记录',
+  video_segment: '视频片段',
+  trace: '执行轨迹',
+  decision: '决策记录',
+};
+
+function evidenceStatus(manifest: RunSnapshot['evidence'][number]) {
+  if (manifest.status === 'open') return { label: '采集中', tone: 'cyan' };
+  if (manifest.completeness === 'complete') return { label: '证据完整', tone: 'cyan' };
+  if (manifest.completeness === 'failed') return { label: '采集失败', tone: 'red' };
+  return { label: '证据不全', tone: 'amber' };
+}
+
 function EvidencePane({
   snapshot,
   busy,
@@ -511,8 +532,21 @@ function EvidencePane({
   busy: boolean;
   onRunDecision: (decisionId: string, answerKey: string) => void;
 }) {
-  if (!snapshot) return <Empty label="运行后将在这里显示持久化尝试、决策与证据引用" />;
+  if (!snapshot) return <Empty label="运行后可在这里查看决策、执行记录和证据" />;
   const openDecisions = snapshot.decisions.filter((decision) => text(decision.status) === 'open');
+  const failedTodos = snapshot.todos.filter((todo) => todo.state === 'failed');
+  const todoNames = new Map(snapshot.todos.map((todo) => [todo.id, text(todo.todoKey)]));
+  const attemptsById = new Map(snapshot.attempts.map((attempt) => [attempt.id, attempt]));
+  const attemptsByManifest = new Map(
+    snapshot.attempts.map((attempt) => [attempt.evidenceManifestId, attempt])
+  );
+  const groups = snapshot.evidence
+    .map((manifest) => ({
+      manifest,
+      items: list(manifest.items).map(record),
+    }))
+    .reverse();
+  const itemCount = groups.reduce((count, group) => count + group.items.length, 0);
   return (
     <div className="semantic-inspector-stack">
       {openDecisions.map((decision) => (
@@ -541,24 +575,51 @@ function EvidencePane({
           </div>
         </article>
       ))}
-      <InfoHeader
-        eyebrow="EVIDENCE"
-        title={`${snapshot.evidence.length} 条证据`}
-        icon={TestTube2}
-      />
-      {snapshot.evidence.map((evidence, index) => (
-        <article className="semantic-evidence-card" key={text(evidence.id, String(index))}>
-          <FileDiff aria-hidden="true" />
-          <div>
-            <strong>{text(evidence.kind ?? evidence.type, '运行证据')}</strong>
-            <small>{text(evidence.createdAt ?? evidence.occurredAt)}</small>
-            <code>
-              {text(evidence.artifactRef ?? evidence.uri ?? evidence.sha256, '持久化记录')}
-            </code>
+      <InfoHeader eyebrow="EVIDENCE" title={`${itemCount} 条证据`} icon={TestTube2} />
+      {failedTodos.map((todo) => {
+        const attempt = attemptsById.get(todo.currentAttemptId);
+        const failure = attempt?.result === 'assertion_failed' ? '断言失败' : '任务失败';
+        return (
+          <div className="semantic-evidence-failure" key={text(todo.id)}>
+            <strong>
+              {failure} · {text(todo.todoKey)}
+            </strong>
+            {attempt && <span>{text(attempt.reasonClass)}</span>}
           </div>
-        </article>
-      ))}
-      {snapshot.evidence.length === 0 && <Empty label="当前运行尚未落库证据" />}
+        );
+      })}
+      {groups.map(({ manifest, items }) => {
+        const attempt = attemptsByManifest.get(manifest.id);
+        const status = evidenceStatus(manifest);
+        const name = todoNames.get(manifest.todoId) ?? '运行证据';
+        const title = attempt ? `${name} · 第 ${attempt.attemptNo} 次尝试` : name;
+        return (
+          <article className="semantic-evidence-card" aria-label={title} key={text(manifest.id)}>
+            <div className="semantic-card-title">
+              <strong>{title}</strong>
+              <span className={`semantic-status is-${status.tone}`}>{status.label}</span>
+            </div>
+            <small>
+              {new Date(text(manifest.createdAt)).toLocaleString('zh-CN')} · {items.length} 条
+            </small>
+            <ul>
+              {items.map((item) => {
+                const result = record(item.inline);
+                const failed = item.itemType === 'operation_result' && result.status === 'failed';
+                const kind = text(item.itemType);
+                const detail = [item.stepId, failed && record(result.error).code].filter(Boolean);
+                return (
+                  <li className={failed ? 'is-failed' : undefined} key={text(item.id)}>
+                    <span>{failed ? '操作失败' : (evidenceLabels[kind] ?? kind)}</span>
+                    {detail.length > 0 && <span>{detail.join(' · ')}</span>}
+                  </li>
+                );
+              })}
+            </ul>
+          </article>
+        );
+      })}
+      {groups.length === 0 && <Empty label="本次运行暂无证据" />}
       <JsonSection title="执行尝试" value={snapshot.attempts} />
     </div>
   );

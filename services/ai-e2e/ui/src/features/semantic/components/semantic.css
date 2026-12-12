@@ -1552,32 +1552,47 @@
   height: 15px;
   flex: 0 0 auto;
 }
+.semantic-evidence-failure,
 .semantic-evidence-card {
-  display: flex;
-  gap: 10px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
 }
-.semantic-evidence-card > svg {
-  width: 17px;
-  height: 17px;
-  color: var(--sem-primary);
+.semantic-evidence-failure {
+  display: grid;
+  gap: 3px;
+  border-radius: 9px;
+  background: var(--sem-red-soft);
+  padding: 10px 12px;
+  color: var(--sem-red);
 }
-.semantic-evidence-card strong,
-.semantic-evidence-card small,
-.semantic-evidence-card code {
-  display: block;
-}
-.semantic-evidence-card strong {
-  font-size: 10px;
+.semantic-evidence-card .semantic-status {
+  flex-shrink: 0;
+  font-size: 11px;
 }
 .semantic-evidence-card small {
-  color: var(--sem-muted);
-  font-size: 9px;
+  color: var(--sem-text-2);
+  font-size: 11px;
 }
-.semantic-evidence-card code {
-  margin-top: 5px;
-  overflow-wrap: anywhere;
-  color: var(--sem-cyan);
-  font-size: 9px;
+.semantic-evidence-card ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.semantic-evidence-card li {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 7px;
+  border-top: 1px solid var(--sem-border);
+  padding-top: 7px;
+  color: var(--sem-text-2);
+}
+.semantic-evidence-card li > span:first-child {
+  flex-shrink: 0;
+}
+.semantic-evidence-card li.is-failed {
+  color: var(--sem-red);
+  font-weight: 650;
 }
 
 .semantic-chat {

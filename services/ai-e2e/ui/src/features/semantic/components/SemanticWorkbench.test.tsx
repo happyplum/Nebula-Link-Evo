@@ -8,7 +8,7 @@ import type {
   SemanticWorkspaceV1 as SemanticWorkspace,
 } from '../../../../../src/contracts/semantic-control.js';
 import type { AmendmentRecord as AuthoringAmendment } from '../../../../../src/contracts/semantic-authoring.js';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -565,16 +565,94 @@ describe('SemanticWorkbench', () => {
     expect(await screen.findByRole('button', { name: /在安全边界应用/ })).toBeEnabled();
   });
 
-  it('运行已结束但测试失败时显示失败结果并默认打开证据', async () => {
+  it('重试失败时展示当前原因，按条目计数并独立标注每次采集的完整度', async () => {
+    const manifest = { todoId: 'todo1', status: 'sealed', createdAt: '2026-08-24T00:00:00Z' };
     api.getRunSnapshot.mockResolvedValue({
       ...runSnapshot,
       run: { ...runSnapshot.run, lifecycle: 'completed', outcome: 'failed' },
-      todos: [],
+      todos: [{ id: 'todo1', todoKey: '检查订单', state: 'failed', currentAttemptId: 'a2' }],
+      attempts: [
+        { id: 'a1', attemptNo: 1, evidenceManifestId: 'm1', reasonClass: 'interrupted' },
+        {
+          id: 'a2',
+          attemptNo: 2,
+          evidenceManifestId: 'm2',
+          result: 'assertion_failed',
+          reasonClass: 'order_missing',
+        },
+      ],
+      evidence: [
+        {
+          ...manifest,
+          id: 'm1',
+          completeness: 'partial',
+          items: [
+            {
+              id: 'i1',
+              itemType: 'agent_audit',
+              inline: { status: 'failed', toolCalls: ['private-audit'] },
+            },
+          ],
+        },
+        {
+          ...manifest,
+          id: 'm2',
+          completeness: 'complete',
+          items: [
+            {
+              id: 'i2',
+              itemType: 'operation_result',
+              stepId: 'check-order',
+              inline: { status: 'failed', error: { code: 'not_found' } },
+            },
+            {
+              id: 'i3',
+              itemType: 'screenshot',
+              stepId: 'check-order',
+              artifactObjectId: 'private-artifact',
+            },
+          ],
+        },
+      ],
     });
     renderRun();
     const result = await screen.findByText('运行结果：失败');
     expect(result.closest('.semantic-run-banner')).toHaveClass('is-failed');
     expect(screen.getByRole('tab', { name: '证据', selected: true })).toBeInTheDocument();
+    expect(screen.getByText('断言失败 · 检查订单')).toBeVisible();
+    expect(screen.getByText('order_missing')).toBeVisible();
+    expect(screen.getByRole('heading', { name: '3 条证据' })).toBeVisible();
+    const current = screen.getByRole('article', { name: '检查订单 · 第 2 次尝试' });
+    const previous = screen.getByRole('article', { name: '检查订单 · 第 1 次尝试' });
+    expect(current).toHaveTextContent('证据完整');
+    expect(within(current).getByText('操作失败')).toBeVisible();
+    expect(current).toHaveTextContent('check-order · not_found');
+    expect(within(current).getByText('页面截图')).toBeVisible();
+    expect(previous).toHaveTextContent('证据不全');
+    expect(previous).toHaveTextContent('Agent 执行记录');
+    expect(screen.getAllByText('操作失败')).toHaveLength(1);
+    expect(screen.queryByText(/private-audit|private-artifact/)).not.toBeInTheDocument();
+  });
+
+  it('采集中的空组不算证据，未记录失败操作时不推断失败步骤', async () => {
+    api.getRunSnapshot.mockResolvedValue({
+      ...runSnapshot,
+      todos: [],
+      evidence: [
+        {
+          id: 'm1',
+          status: 'open',
+          completeness: 'partial',
+          createdAt: '2026-08-24T00:00:00Z',
+          items: [],
+        },
+      ],
+    });
+    renderRun();
+    expect(await screen.findByText('采集中')).toBeVisible();
+    expect(screen.getByRole('heading', { name: '0 条证据' })).toBeVisible();
+    expect(screen.queryByText('操作失败')).not.toBeInTheDocument();
+    expect(screen.queryByText('证据不全')).not.toBeInTheDocument();
   });
 
   it('运行页以持久化状态提供暂停运行、恢复 TODO 和证据入口', async () => {
@@ -586,7 +664,7 @@ describe('SemanticWorkbench', () => {
     fireEvent.click(screen.getByRole('button', { name: /恢复 summary/ }));
     await waitFor(() => expect(api.resumeTodo).toHaveBeenCalledWith('run1', 'todo1'));
     expect(screen.getByRole('tab', { name: '证据', selected: true })).toBeInTheDocument();
-    expect(screen.getByText('当前运行尚未落库证据')).toBeInTheDocument();
+    expect(screen.getByText('本次运行暂无证据')).toBeInTheDocument();
   });
 
   describe('snapshot 轮询与 SSE live 协同', () => {

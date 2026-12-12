@@ -218,6 +218,11 @@ test('persists the real candidate, run and evidence journey across reload', asyn
   await page.reload();
   await expect(page.getByText('运行结果：通过')).toBeVisible();
   await expect(page.getByRole('tab', { name: '证据', selected: true })).toBeVisible();
-  await expect(page.getByText(/\d+ 条证据/u)).toBeVisible();
-  await expect(page.getByText('当前运行尚未落库证据')).toHaveCount(0);
+  await expect(page.getByText('Agent 执行记录', { exact: true }).first()).toBeVisible();
+  const itemCount = await page.locator('.semantic-evidence-card li').count();
+  expect(itemCount).toBeGreaterThan(0);
+  await expect(
+    page.getByRole('heading', { name: `${itemCount} 条证据`, exact: true })
+  ).toBeVisible();
+  await expect(page.getByText('本次运行暂无证据')).toHaveCount(0);
 });
