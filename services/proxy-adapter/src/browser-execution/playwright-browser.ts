@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import type { Locator, Page } from 'playwright';
 import { BrowserService } from '../browser-engine/index.js';
 import { BrowserExecutionError } from './errors.js';
@@ -140,8 +141,8 @@ export class PlaywrightBrowserExecutionBrowser implements BrowserExecutionBrowse
       case 'press': {
         const key = parseKey(request);
         if (request.target) {
-          const resolved = await resolveTarget(page, request.target, true);
-          await resolved.locator.press(key);
+          const resolved = await resolveTarget(page, request);
+          await resolved.locator.press(key, { timeout: remainingTimeout(request.deadlineAt) });
           return { resolvedTarget: resolved.target };
         }
         await page.keyboard.press(key);
@@ -155,12 +156,13 @@ export class PlaywrightBrowserExecutionBrowser implements BrowserExecutionBrowse
         const x = direction === 'left' ? -amount : direction === 'right' ? amount : 0;
         const y = direction === 'up' ? -amount : direction === 'down' ? amount : 0;
         if (request.target) {
-          const resolved = await resolveTarget(page, request.target, true);
+          const resolved = await resolveTarget(page, request);
           await resolved.locator.evaluate(
             (element, delta) => {
               element.scrollBy(delta.x, delta.y);
             },
-            { x, y }
+            { x, y },
+            { timeout: remainingTimeout(request.deadlineAt) }
           );
           return { resolvedTarget: resolved.target };
         }
@@ -176,14 +178,7 @@ export class PlaywrightBrowserExecutionBrowser implements BrowserExecutionBrowse
     page: Page,
     request: BrowserOperationRequestV1
   ): Promise<BrowserOperationExecutionResult> {
-    if (!request.target) {
-      throw new BrowserExecutionError(
-        'validation_failed',
-        `Browser operation ${request.operation} requires a target`
-      );
-    }
-    const requiresExactlyOne = request.kind === 'act' || request.operation !== 'count';
-    const resolved = await resolveTarget(page, request.target, requiresExactlyOne);
+    const resolved = await resolveTarget(page, request);
     const locator = resolved.locator;
 
     switch (request.operation) {
@@ -256,10 +251,10 @@ export class PlaywrightBrowserExecutionBrowser implements BrowserExecutionBrowse
         await locator.uncheck({ timeout: remainingTimeout(request.deadlineAt) });
         break;
       case 'focus':
-        await locator.focus();
+        await locator.focus({ timeout: remainingTimeout(request.deadlineAt) });
         break;
       case 'blur':
-        await locator.blur();
+        await locator.blur({ timeout: remainingTimeout(request.deadlineAt) });
         break;
       case 'hover':
         await locator.hover({ timeout: remainingTimeout(request.deadlineAt) });
@@ -276,61 +271,70 @@ export class PlaywrightBrowserExecutionBrowser implements BrowserExecutionBrowse
 
 async function resolveTarget(
   page: Page,
-  target: BrowserTargetRefV1,
-  requiresExactlyOne: boolean
+  request: BrowserOperationRequestV1
 ): Promise<ResolvedLocator> {
+  const { target } = request;
+  if (!target) {
+    throw new BrowserExecutionError(
+      'validation_failed',
+      `Browser operation ${request.operation} requires a target`
+    );
+  }
   if (!target.semantic.trim() || target.candidates.length === 0) {
     throw new BrowserExecutionError('validation_failed', 'Browser target is incomplete');
   }
 
+  const cardinality = request.operation === 'count' ? target.expected.cardinality : 'exactly_one';
+  const deadline = request.kind === 'act' ? Date.now() + remainingTimeout(request.deadlineAt) : 0;
   const failures: Array<{ strategy: string; count: number; reason: string }> = [];
-  for (const [index, candidate] of target.candidates.entries()) {
-    const locator = locatorForCandidate(page, candidate);
-    const count = await locator.count();
-    const cardinalityMatches = requiresExactlyOne
-      ? count === 1
-      : target.expected.cardinality === 'at_least_one'
-        ? count >= 1
-        : target.expected.cardinality === 'zero_or_one'
-          ? count <= 1
-          : count === 1;
-    if (!cardinalityMatches) {
-      failures.push({ strategy: candidate.strategy, count, reason: 'cardinality' });
-      continue;
+  // Recheck only the locators. The caller issues the action once after resolution.
+  do {
+    failures.length = 0;
+    for (const [index, candidate] of target.candidates.entries()) {
+      const locator = locatorForCandidate(page, candidate);
+      const count = await locator.count();
+      if (
+        (count === 0 && cardinality !== 'zero_or_one') ||
+        (count > 1 && cardinality !== 'at_least_one')
+      ) {
+        failures.push({ strategy: candidate.strategy, count, reason: 'cardinality' });
+        continue;
+      }
+
+      if (count > 0) {
+        const reason = await unmetExpectation(locator.first(), target.expected);
+        if (reason) {
+          failures.push({ strategy: candidate.strategy, count, reason });
+          continue;
+        }
+      }
+      return {
+        locator,
+        target: {
+          semantic: target.semantic,
+          strategy: candidate.strategy,
+          candidateIndex: index,
+          matchedCount: count,
+        },
+      };
     }
 
-    if (count > 0) {
-      const first = locator.first();
-      if (target.expected.visible && !(await first.isVisible())) {
-        failures.push({ strategy: candidate.strategy, count, reason: 'not_visible' });
-        continue;
-      }
-      if (target.expected.enabled && !(await first.isEnabled())) {
-        failures.push({ strategy: candidate.strategy, count, reason: 'not_enabled' });
-        continue;
-      }
-      if (target.expected.editable && !(await first.isEditable())) {
-        failures.push({ strategy: candidate.strategy, count, reason: 'not_editable' });
-        continue;
-      }
-    }
-
-    return {
-      locator,
-      target: {
-        semantic: target.semantic,
-        strategy: candidate.strategy,
-        candidateIndex: index,
-        matchedCount: count,
-      },
-    };
-  }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0 || failures.some((failure) => failure.count > 1)) break;
+    await delay(Math.min(50, remaining));
+  } while (Date.now() < deadline);
 
   throw new BrowserExecutionError(
     'validation_failed',
     `Browser target could not be resolved uniquely: ${target.semantic}`,
     { details: { candidates: failures } }
   );
+}
+
+async function unmetExpectation(locator: Locator, expected: BrowserTargetRefV1['expected']) {
+  if (expected.visible && !(await locator.isVisible())) return 'not_visible';
+  if (expected.enabled && !(await locator.isEnabled())) return 'not_enabled';
+  if (expected.editable && !(await locator.isEditable())) return 'not_editable';
 }
 
 function locatorForCandidate(page: Page, candidate: BrowserLocatorCandidate): Locator {

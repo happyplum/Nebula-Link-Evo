@@ -87,6 +87,34 @@ describe('PlaywrightBrowserExecutionBrowser', () => {
     expect(observed.actual).toBe('Created alice');
   });
 
+  it.each(['missing', 'disabled'])('waits for a %s button and clicks once', async (state) => {
+    await page.setContent('<button disabled onclick="this.value++" value="0">Save</button>');
+    await page.locator('button').evaluate((button, initial) => {
+      if (initial === 'missing') button.remove();
+      setTimeout(() => {
+        button.removeAttribute('disabled');
+        if (!button.isConnected) document.body.append(button);
+      }, 300);
+    }, state);
+
+    const result = await executor.execute(saveButtonClick(2_000));
+    expect(result.resolvedTarget).toMatchObject({ candidateIndex: 1, matchedCount: 1 });
+    expect(await page.locator('button').getAttribute('value')).toBe('1');
+  });
+
+  it('keeps the last candidate diagnostics if the button stays disabled', async () => {
+    await page.setContent('<button disabled>Save</button>');
+    await expect(executor.execute(saveButtonClick(150))).rejects.toMatchObject({
+      code: 'validation_failed',
+      details: {
+        candidates: [
+          { strategy: 'test_id', count: 0, reason: 'cardinality' },
+          { strategy: 'role', count: 1, reason: 'not_enabled' },
+        ],
+      },
+    });
+  });
+
   it('reports target ambiguity instead of silently picking the first match', async () => {
     await page.setContent('<button>Save</button><button>Save</button>');
     const ambiguous = request({
@@ -114,6 +142,24 @@ describe('PlaywrightBrowserExecutionBrowser', () => {
     expect(dom.snapshotId).toBe('snapshot-1');
   });
 });
+
+function saveButtonClick(timeoutMs: number) {
+  return envelope(
+    request({
+      kind: 'act',
+      operation: 'click',
+      deadlineAt: new Date(Date.now() + timeoutMs).toISOString(),
+      target: {
+        semantic: '保存按钮',
+        candidates: [
+          { strategy: 'test_id', value: 'old-save' },
+          { strategy: 'role', role: 'button', name: 'Save', exact: true },
+        ],
+        expected: { cardinality: 'exactly_one', visible: true, enabled: true },
+      },
+    })
+  );
+}
 
 function request(
   overrides: Pick<BrowserOperationRequestV1, 'kind' | 'operation'> &
