@@ -182,29 +182,20 @@ export class PlaywrightBrowserExecutionBrowser implements BrowserExecutionBrowse
     const locator = resolved.locator;
 
     switch (request.operation) {
-      case 'target_state':
+      case 'target_state': {
+        const count = resolved.target.matchedCount;
+        const first = locator.first();
         return {
           resolvedTarget: resolved.target,
           actual: {
-            count: await locator.count(),
-            visible: await locator
-              .first()
-              .isVisible()
-              .catch(() => false),
-            enabled: await locator
-              .first()
-              .isEnabled()
-              .catch(() => false),
-            editable: await locator
-              .first()
-              .isEditable()
-              .catch(() => false),
-            checked: await locator
-              .first()
-              .isChecked()
-              .catch(() => false),
+            count,
+            visible: count > 0 && (await first.isVisible().catch(() => false)),
+            enabled: count > 0 && (await first.isEnabled().catch(() => false)),
+            editable: count > 0 && (await first.isEditable().catch(() => false)),
+            checked: count > 0 && (await first.isChecked().catch(() => false)),
           },
         };
+      }
       case 'text':
         return { resolvedTarget: resolved.target, actual: await locator.first().textContent() };
       case 'value':
@@ -215,7 +206,7 @@ export class PlaywrightBrowserExecutionBrowser implements BrowserExecutionBrowse
           actual: await locator.first().getAttribute(request.args.name),
         };
       case 'count':
-        return { resolvedTarget: resolved.target, actual: await locator.count() };
+        return { resolvedTarget: resolved.target, actual: resolved.target.matchedCount };
       case 'click':
         await locator.click({
           button: optionalMouseButton(request),
@@ -284,31 +275,20 @@ async function resolveTarget(
     throw new BrowserExecutionError('validation_failed', 'Browser target is incomplete');
   }
 
-  const cardinality = request.operation === 'count' ? target.expected.cardinality : 'exactly_one';
+  const allowMissing =
+    (request.operation === 'count' || request.operation === 'target_state') &&
+    target.expected.cardinality === 'zero_or_one';
+  const allowMany = request.operation === 'count' && target.expected.cardinality === 'at_least_one';
   const deadline = request.kind === 'act' ? Date.now() + remainingTimeout(request.deadlineAt) : 0;
   const failures: Array<{ strategy: string; count: number; reason: string }> = [];
   // Recheck only the locators. The caller issues the action once after resolution.
   do {
     failures.length = 0;
+    let missing: ResolvedLocator | undefined;
     for (const [index, candidate] of target.candidates.entries()) {
       const locator = locatorForCandidate(page, candidate);
       const count = await locator.count();
-      if (
-        (count === 0 && cardinality !== 'zero_or_one') ||
-        (count > 1 && cardinality !== 'at_least_one')
-      ) {
-        failures.push({ strategy: candidate.strategy, count, reason: 'cardinality' });
-        continue;
-      }
-
-      if (count > 0) {
-        const reason = await unmetExpectation(locator.first(), target.expected);
-        if (reason) {
-          failures.push({ strategy: candidate.strategy, count, reason });
-          continue;
-        }
-      }
-      return {
+      const resolved = {
         locator,
         target: {
           semantic: target.semantic,
@@ -317,7 +297,23 @@ async function resolveTarget(
           matchedCount: count,
         },
       };
+      if (count === 0 && allowMissing) {
+        // A stale candidate cannot prove absence while another candidate still matches.
+        missing ??= resolved;
+        continue;
+      }
+      if (count === 0 || (count > 1 && !allowMany)) {
+        failures.push({ strategy: candidate.strategy, count, reason: 'cardinality' });
+        continue;
+      }
+      const reason = await unmetExpectation(locator.first(), target.expected);
+      if (reason) {
+        failures.push({ strategy: candidate.strategy, count, reason });
+        continue;
+      }
+      return resolved;
     }
+    if (missing && failures.length === 0) return missing;
 
     const remaining = deadline - Date.now();
     if (remaining <= 0 || failures.some((failure) => failure.count > 1)) break;

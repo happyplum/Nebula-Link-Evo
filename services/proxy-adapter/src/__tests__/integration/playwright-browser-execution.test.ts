@@ -1,8 +1,11 @@
 import { chromium, type Browser, type Page } from 'playwright';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import type {
+  BrowserOperationDescriptor,
+  BrowserOperationRequestV1,
+} from '@nebula-link-evo/shared/types/browser-execution';
 import type { BrowserService } from '../../browser-engine/index.js';
 import { PlaywrightBrowserExecutionBrowser } from '../../browser-execution/playwright-browser.js';
-import type { BrowserOperationRequestV1 } from '../../browser-execution/types.js';
 
 describe('PlaywrightBrowserExecutionBrowser', () => {
   let browser: Browser;
@@ -133,6 +136,38 @@ describe('PlaywrightBrowserExecutionBrowser', () => {
     });
   });
 
+  it.each(['target_state', 'count'] as const)(
+    'reports absence for %s only when every candidate is missing',
+    async (operation) => {
+      const target = {
+        semantic: '新增用户按钮',
+        candidates: [
+          { strategy: 'test_id', value: 'old-add-user' },
+          { strategy: 'role', role: 'button', name: 'Add user', exact: true },
+        ],
+        expected: { cardinality: 'zero_or_one' },
+      } satisfies BrowserOperationRequestV1['target'];
+      const observe = () =>
+        executor.execute(envelope(request({ kind: 'observe', operation, target })));
+
+      const present = await observe();
+      expect(present.resolvedTarget).toMatchObject({ candidateIndex: 1, matchedCount: 1 });
+      expect(present.actual).toEqual(
+        operation === 'count' ? 1 : expect.objectContaining({ count: 1 })
+      );
+
+      await page.setContent('<p>User added</p>');
+      const absent = await observe();
+      expect(absent.resolvedTarget?.matchedCount).toBe(0);
+      expect(absent.actual).toEqual(
+        operation === 'count' ? 0 : expect.objectContaining({ count: 0, visible: false })
+      );
+
+      await page.setContent('<button>Add user</button><button>Add user</button>');
+      await expect(observe()).rejects.toMatchObject({ code: 'validation_failed' });
+    }
+  );
+
   it('captures real PNG bytes and a serializable DOM snapshot from the active page', async () => {
     const screenshot = await executor.captureScreenshot('tab-1');
     const dom = await executor.captureDomSnapshot('tab-1');
@@ -162,8 +197,8 @@ function saveButtonClick(timeoutMs: number) {
 }
 
 function request(
-  overrides: Pick<BrowserOperationRequestV1, 'kind' | 'operation'> &
-    Partial<BrowserOperationRequestV1>
+  overrides: BrowserOperationDescriptor &
+    Partial<Pick<BrowserOperationRequestV1, 'target' | 'deadlineAt'>>
 ): BrowserOperationRequestV1 {
   return {
     schema: 'nebula.browser.operation/1.0',
