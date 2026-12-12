@@ -415,6 +415,25 @@ describe('SemanticWorkbench', () => {
     await waitFor(() => expect(api.commandAuthoringJob).toHaveBeenCalledWith('job1', 2, 'pause'));
   });
 
+  it('从待处理链接直接查看候选，拒绝后显示服务端结果', async () => {
+    api.listAmendments.mockResolvedValue([amendment]);
+    const rejected = { ...amendment, state: 'rejected' };
+    api.commandAmendment.mockImplementation(async () => {
+      api.listAmendments.mockResolvedValue([rejected]);
+      return rejected;
+    });
+    renderAuthoring('/semantic/p1/authoring/v1?job=job1');
+
+    fireEvent.click(await screen.findByRole('button', { name: '拒绝候选' }));
+    expect(await screen.findByText('已拒绝')).toBeInTheDocument();
+    expect(screen.getByText('编排任务：等待处理')).toBeInTheDocument();
+    expect(api.commandAmendment).toHaveBeenCalledWith('a1', {
+      action: 'reject',
+      reason: '用户在工作台拒绝候选',
+    });
+    expect(screen.queryByRole('button', { name: '拒绝候选' })).not.toBeInTheDocument();
+  });
+
   it('区分副作用审批和范围扩展，展示精确风险并传递审批类别', async () => {
     api.listAmendments.mockResolvedValue([
       {
@@ -453,7 +472,6 @@ describe('SemanticWorkbench', () => {
     renderAuthoring(
       '/semantic/p1/authoring/v1?job=job1&url=%2Fcheckout&page=page1&module=m1&scenario=sc1'
     );
-    fireEvent.click(await screen.findByRole('tab', { name: /Diff/ }));
     expect(await screen.findByText('副作用验证审批')).toBeInTheDocument();
     expect(screen.getByText('dep-exact')).toBeInTheDocument();
     expect(screen.getByText('a'.repeat(64))).toBeInTheDocument();
@@ -504,7 +522,6 @@ describe('SemanticWorkbench', () => {
     renderAuthoring(
       '/semantic/p1/authoring/v1?job=job1&url=%2Fcheckout&page=page1&module=m1&scenario=sc1'
     );
-    fireEvent.click(await screen.findByRole('tab', { name: /Diff/ }));
     expect(await screen.findByText(reason)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /在安全边界应用/ })).toBeDisabled();
   });
@@ -514,10 +531,9 @@ describe('SemanticWorkbench', () => {
     renderAuthoring(
       '/semantic/p1/authoring/v1?job=job1&url=%2Fcheckout&page=page1&module=m1&scenario=sc1'
     );
-    fireEvent.click(await screen.findByRole('tab', { name: /Diff/ }));
-    expect(screen.getByRole('button', { name: /在安全边界应用/ })).toBeEnabled();
+    expect(await screen.findByRole('button', { name: /在安全边界应用/ })).toBeEnabled();
     fireEvent.click(screen.getByRole('button', { name: /收货地址/ }));
-    fireEvent.click(screen.getByRole('tab', { name: /Diff/ }));
+    fireEvent.click(screen.getByRole('tab', { name: /候选变更/ }));
     expect(screen.getByText('候选属于其他模块，切回原模块后才能应用')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /在安全边界应用/ })).toBeDisabled();
   });
@@ -546,8 +562,19 @@ describe('SemanticWorkbench', () => {
     renderAuthoring(
       '/semantic/p1/authoring/v1?job=job1&url=%2Fcheckout&page=page1&module=m1&scenario=sc1'
     );
-    fireEvent.click(await screen.findByRole('tab', { name: /Diff/ }));
-    expect(screen.getByRole('button', { name: /在安全边界应用/ })).toBeEnabled();
+    expect(await screen.findByRole('button', { name: /在安全边界应用/ })).toBeEnabled();
+  });
+
+  it('运行已结束但测试失败时显示失败结果并默认打开证据', async () => {
+    api.getRunSnapshot.mockResolvedValue({
+      ...runSnapshot,
+      run: { ...runSnapshot.run, lifecycle: 'completed', outcome: 'failed' },
+      todos: [],
+    });
+    renderRun();
+    const result = await screen.findByText('运行结果：失败');
+    expect(result.closest('.semantic-run-banner')).toHaveClass('is-failed');
+    expect(screen.getByRole('tab', { name: '证据', selected: true })).toBeInTheDocument();
   });
 
   it('运行页以持久化状态提供暂停运行、恢复 TODO 和证据入口', async () => {
@@ -558,7 +585,7 @@ describe('SemanticWorkbench', () => {
     await waitFor(() => expect(api.commandRun).toHaveBeenCalledWith('run1', 4, 'resume'));
     fireEvent.click(screen.getByRole('button', { name: /恢复 summary/ }));
     await waitFor(() => expect(api.resumeTodo).toHaveBeenCalledWith('run1', 'todo1'));
-    fireEvent.click(screen.getByRole('tab', { name: '证据' }));
+    expect(screen.getByRole('tab', { name: '证据', selected: true })).toBeInTheDocument();
     expect(screen.getByText('当前运行尚未落库证据')).toBeInTheDocument();
   });
 

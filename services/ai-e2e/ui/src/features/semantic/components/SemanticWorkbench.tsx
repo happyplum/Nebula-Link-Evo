@@ -196,11 +196,14 @@ export function SemanticWorkbench({
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
+  const authoringJobId = searchParams.get('job') ?? '';
   const [layout, setLayout] = useState(readPreferences);
-  const [inspectorTab, setInspectorTab] = useState<InspectorTab>('context');
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>(() => {
+    if (mode === 'run') return 'evidence';
+    return authoringJobId ? 'diff' : 'context';
+  });
   const [contextPreview, setContextPreview] = useState<ContextPreview>('module');
 
-  const authoringJobId = searchParams.get('job') ?? '';
   const authoringKey = useMemo(
     () => ['semantic-authoring', authoringJobId] as const,
     [authoringJobId]
@@ -416,7 +419,8 @@ export function SemanticWorkbench({
           'authoring_scope_expansion'
       );
     },
-    onSuccess: () => {
+    onSuccess: (candidate) => {
+      if (candidate.state === 'rejected') toast.success('已拒绝候选，未应用本次变更');
       void queryClient.invalidateQueries({ queryKey: ['semantic-amendments', authoringJobId] });
       void queryClient.invalidateQueries({ queryKey: authoringKey });
     },
@@ -471,10 +475,8 @@ export function SemanticWorkbench({
     runCommand.isPending ||
     runDecision.isPending ||
     resumeTodo.isPending;
-  const workflowBusy =
-    mode === 'authoring' &&
-    Boolean(authoringJobId) &&
-    !terminalJob(jobLifecycle(authoringQuery.data));
+  const jobState = jobLifecycle(authoringQuery.data);
+  const workflowBusy = mode === 'authoring' && Boolean(authoringJobId) && !terminalJob(jobState);
   const busy = operationBusy || workflowBusy;
   const streamState = mode === 'run' ? runStream : authoringStream;
 
@@ -528,11 +530,7 @@ export function SemanticWorkbench({
                 : '仍有决策等待回答',
       };
     }
-    if (amendment.state !== 'candidate_ready')
-      return {
-        allowed: false,
-        reason: `候选当前状态为 ${amendment.state}`,
-      };
+    if (amendment.state !== 'candidate_ready') return { allowed: false };
     for (const change of amendment.changes) {
       const targetModuleId = text(change.targetFunctionalModuleId, '');
       const isBootstrapCreate =
@@ -576,6 +574,8 @@ export function SemanticWorkbench({
     currentScenario && validation && currentScenario.currentRevision.readinessStatus === 'verified'
   );
   const runState = runLifecycle(runQuery.data);
+  const outcome = runQuery.data?.run.outcome;
+  const runResult = outcome === 'passed' ? '通过' : outcome === 'failed' ? '失败' : null;
   const interruptedTodos =
     runQuery.data?.todos.filter((todo) =>
       ['interrupted', 'outcome_unknown'].includes(text(todo.state))
@@ -803,9 +803,9 @@ export function SemanticWorkbench({
           </div>
 
           {mode === 'run' && (
-            <div className={`semantic-run-banner is-${runState}`}>
+            <div className={`semantic-run-banner is-${outcome === 'failed' ? 'failed' : runState}`}>
               <span>
-                <strong>运行状态：{runState}</strong>
+                <strong>{runResult ? `运行结果：${runResult}` : `运行状态：${runState}`}</strong>
                 <small>
                   state v{runQuery.data?.stateVersion ?? 0} · {runQuery.data?.todos.length ?? 0} 个
                   TODO
@@ -825,15 +825,15 @@ export function SemanticWorkbench({
             </div>
           )}
           {mode === 'authoring' && authoringJobId && (
-            <div className={`semantic-run-banner is-${jobLifecycle(authoringQuery.data)}`}>
+            <div className={`semantic-run-banner is-${jobState}`}>
               <span>
-                <strong>编排任务：{jobLifecycle(authoringQuery.data)}</strong>
+                <strong>编排任务：{jobState === 'waiting_decision' ? '等待处理' : jobState}</strong>
                 <small>
                   {authoringJobId.slice(0, 12)} · seq {authoringQuery.data?.seq ?? 0}
                 </small>
               </span>
               <span className="semantic-action-cluster" aria-label="编排任务控制">
-                {jobLifecycle(authoringQuery.data) === 'paused' ? (
+                {jobState === 'paused' ? (
                   <button
                     type="button"
                     disabled={authoringCommand.isPending}
@@ -842,8 +842,7 @@ export function SemanticWorkbench({
                     <CirclePlay aria-hidden="true" />
                     继续
                   </button>
-                ) : !terminalJob(jobLifecycle(authoringQuery.data)) &&
-                  jobLifecycle(authoringQuery.data) !== 'cancelling' ? (
+                ) : !terminalJob(jobState) && jobState !== 'cancelling' ? (
                   <button
                     type="button"
                     disabled={authoringCommand.isPending}
@@ -853,8 +852,7 @@ export function SemanticWorkbench({
                     暂停
                   </button>
                 ) : null}
-                {!terminalJob(jobLifecycle(authoringQuery.data)) &&
-                jobLifecycle(authoringQuery.data) !== 'cancelling' ? (
+                {!terminalJob(jobState) && jobState !== 'cancelling' ? (
                   <button
                     type="button"
                     disabled={authoringCommand.isPending}

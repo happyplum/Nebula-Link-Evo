@@ -122,7 +122,7 @@ test('persists the real candidate, run and evidence journey across reload', asyn
       });
   }
 
-  await page.getByRole('tab', { name: /Diff/u }).click();
+  await page.getByRole('tab', { name: /候选变更/u }).click();
   const applyCandidate = page.getByRole('button', { name: /在安全边界应用/u });
   const approveDecision = page.getByRole('button', { name: '批准', exact: true });
   await expect(approveDecision.first()).toBeVisible({ timeout: 20_000 });
@@ -133,7 +133,7 @@ test('persists the real candidate, run and evidence journey across reload', asyn
     await expect.poll(() => approveDecision.count()).toBeLessThan(count);
   }
   await expect(applyCandidate).toBeEnabled({ timeout: 20_000 });
-  await expect(page.getByText('candidate_ready')).toBeVisible();
+  await expect(page.getByText('待应用', { exact: true })).toBeVisible();
   await applyCandidate.click();
   await expect
     .poll(
@@ -155,7 +155,7 @@ test('persists the real candidate, run and evidence journey across reload', asyn
       { timeout: 20_000 }
     )
     .toContain('completed');
-  await expect(page.getByText('activated', { exact: true })).toBeVisible();
+  await expect(page.getByText('已生效', { exact: true })).toBeVisible();
 
   const activityText = '候选已验证并原子激活';
   await expect(page.locator('.semantic-chat .nebula-agent-stream')).toContainText(activityText);
@@ -191,7 +191,7 @@ test('persists the real candidate, run and evidence journey across reload', asyn
   await runScenario.click();
   await expect(page).toHaveURL(/\/semantic\/[^/]+\/runs\/[^/?]+/u);
   await page.getByRole('button', { name: '开始运行' }).click();
-  await expect(page.getByText('运行状态：completed')).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByText('运行结果：通过')).toBeVisible({ timeout: 20_000 });
   await expect(connectionStatus).toHaveText('活动已连接');
   let runActivityRequests = 0;
   let failNextRunActivity = true;
@@ -213,11 +213,11 @@ test('persists the real candidate, run and evidence journey across reload', asyn
   expect(runActivityRequests).toBe(2);
   expect(runCommands).toBe(commandsBeforeReconnect);
   await expect(page.getByRole('textbox', { name: '向编排 Agent 发送修改要求' })).toHaveCount(0);
-  await expect(page.getByText('运行状态：completed')).toBeVisible();
+  await expect(page.getByText('运行结果：通过')).toBeVisible();
 
   await page.reload();
-  await expect(page.getByText('运行状态：completed')).toBeVisible();
-  await page.getByRole('tab', { name: '证据' }).click();
+  await expect(page.getByText('运行结果：通过')).toBeVisible();
+  await expect(page.getByRole('tab', { name: '证据', selected: true })).toBeVisible();
   await expect(page.getByText(/\d+ 条证据/u)).toBeVisible();
   await expect(page.getByText('当前运行尚未落库证据')).toHaveCount(0);
 });

@@ -22,6 +22,18 @@ import { list, record, text } from '../types.js';
 export type InspectorTab = 'context' | 'diff' | 'evidence';
 export type ContextPreview = 'prd' | 'module' | 'scenario';
 
+const amendmentLabels: Record<AuthoringAmendment['state'], string> = {
+  draft: '草稿',
+  candidate_ready: '待应用',
+  waiting_decision: '待审批',
+  queued_at_safe_boundary: '排队中',
+  verifying: '验证中',
+  activated: '已生效',
+  rejected: '已拒绝',
+  failed: '失败',
+  stale: '已过期',
+};
+
 function pretty(value: unknown) {
   return JSON.stringify(value, null, 2);
 }
@@ -74,7 +86,7 @@ export function InspectorPanel({
         {(
           [
             ['context', '上下文'],
-            ['diff', `Diff ${amendments.length || ''}`],
+            ['diff', `候选变更 ${amendments.length || ''}`],
             ['evidence', '证据'],
           ] as const
         ).map(([value, label]) => (
@@ -341,7 +353,7 @@ function DiffPane({
   onRejectAmendment: (amendmentId: string) => void;
 }) {
   if (amendments.length === 0)
-    return <Empty label="重新编排或在 Chat 中提出修改后，结构化 Diff 会显示在这里" />;
+    return <Empty label="重新编排或在对话中提出修改后，候选变更会显示在这里" />;
   return (
     <div className="semantic-inspector-stack">
       {amendments.map((amendment) => {
@@ -353,7 +365,7 @@ function DiffPane({
           <article className="semantic-amendment" key={amendment.id}>
             <div className="semantic-card-title">
               <span className={`semantic-status is-${statusTone(amendment.state)}`}>
-                {amendment.state}
+                {amendmentLabels[amendment.state]}
               </span>
               <small>{amendment.category}</small>
             </div>
@@ -456,7 +468,7 @@ function DiffPane({
                 </div>
               </div>
             ))}
-            {!check.allowed && (
+            {check.reason && (
               <div className="semantic-inline-warning">
                 <AlertTriangle aria-hidden="true" />
                 {check.reason}

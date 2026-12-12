@@ -58,6 +58,7 @@ UI 路由：`/`、`/semantic/:projectId`、`/semantic/:projectId/authoring/:vers
 
 - BusinessVersion 仓储直接复用 `semantic-repository-utils.ts` 的 `stableStringify/hashValue/sha256`；私有序列化与哈希 helper 已退出。对象键递归按 `localeCompare` 排序、数组保留原序，创建幂等请求与 copy 引用改写后的持久 JSON 字节和哈希保持既有行为。事务 work/COMMIT 失败仍原样抛出；提交后与无事务分支的通知回调逐个隔离并分类报告，不能改变已提交结果或阻止后续回调；隔离边界是注册 callback，不是 Hub 内部 listener。
 - 新项目首次进入工作台自动且仅自动一次创建 bootstrap job；版本未验证前不能创建正式 Run。
+- 初次打开已有编排任务（带 `job`）时选中“候选变更”，普通版本入口选中“上下文”，运行工作台选中“证据”。候选状态显示中文，拒绝成功后提示变更未应用，编排任务状态单独展示。运行结果按 `run.outcome` 展示通过或失败，控制按钮仍按 `run.lifecycle` 显示。
 - 项目输入可包含入口 pathname；部署只保存无凭据 origin 与 `basePath`，工作台深链接和起始页面不得把 `/debug/` 等入口路径折叠成 `/`。
 - 模块/场景切换不导航浏览器；显式定位使用冻结 URL 的 navigation-only task。
 - Agent 输出必须转成结构化候选；同页其他模块与跨 URL 修改必须审批，stale/错误模块候选不可应用。
