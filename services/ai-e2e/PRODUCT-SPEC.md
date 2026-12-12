@@ -60,6 +60,7 @@ UI 路由：`/`、`/semantic/:projectId`、`/semantic/:projectId/authoring/:vers
 - 新项目首次进入工作台自动且仅自动一次创建 bootstrap job；版本未验证前不能创建正式 Run。
 - 初次打开已有编排任务（带 `job`）时选中“候选变更”，普通版本入口选中“上下文”，运行工作台选中“证据”。候选状态显示中文，拒绝成功后提示变更未应用，编排任务状态单独展示。运行结果按 `run.outcome` 展示通过或失败，控制按钮仍按 `run.lifecycle` 显示。
 - 运行证据按快照中各组的 `items` 总数计数，最近的组排在前面。失败任务通过 `currentAttemptId` 显示当前尝试的原因，证据组通过 `evidenceManifestId` 对应尝试次数。采集完整度独立展示，只有状态为 `failed` 的操作记录标为“操作失败”。截图和页面结构仅列出类型与步骤。
+- 新投影的“运行已结算”活动按 `run.completed` 事件的 `outcome` 显示失败、完成或取消，缺少结果时沿用 `lifecycle`。中断的尝试单独标为“执行尝试已中断”，保留结果未知状态。已持久化的活动记录不重写。
 - 项目输入可包含入口 pathname；部署只保存无凭据 origin 与 `basePath`，工作台深链接和起始页面不得把 `/debug/` 等入口路径折叠成 `/`。
 - 模块/场景切换不导航浏览器；显式定位使用冻结 URL 的 navigation-only task。
 - Agent 输出必须转成结构化候选；同页其他模块与跨 URL 修改必须审批，stale/错误模块候选不可应用。

@@ -132,6 +132,37 @@ describe('AgentActivityRepository', () => {
     expect(repository.list({ type: 'run', id: 'run-1' })).toEqual([]);
   });
 
+  it.each([
+    ['completed', 'failed', 'failed'],
+    ['completed', 'passed', 'completed'],
+    ['cancelled', 'cancelled', 'cancelled'],
+  ])('按运行结果投影结算活动 %s / %s', (lifecycle, outcome, state) => {
+    const { db, repository } = setupDatabase();
+    const context = { type: 'run' as const, id: 'run-1' };
+    db.prepare(
+      `INSERT INTO run_events(run_id, seq, type, entity_type, entity_id, payload_json, occurred_at)
+       VALUES (?, 1, 'run.completed', 'run', ?, ?, ?)`
+    ).run(context.id, context.id, JSON.stringify({ lifecycle, outcome }), occurredAt);
+
+    expect(repository.list(context)).toMatchObject([{ section: { title: '运行已结算', state } }]);
+  });
+
+  it('重试失败后仍能区分前一次中断和后一次失败', () => {
+    const { db, repository } = setupDatabase();
+    const context = { type: 'run' as const, id: 'run-1' };
+    const insert = db.prepare(
+      `INSERT INTO run_events(run_id, seq, type, entity_type, entity_id, payload_json, occurred_at)
+       VALUES (?, ?, 'attempt.completed', 'attempt', ?, ?, ?)`
+    );
+    insert.run(context.id, 1, 'a1', JSON.stringify({ todoState: 'interrupted' }), occurredAt);
+    insert.run(context.id, 2, 'a2', JSON.stringify({ todoState: 'failed' }), occurredAt);
+
+    expect(repository.list(context)).toMatchObject([
+      { section: { title: '执行尝试已中断', state: 'outcome_unknown' } },
+      { section: { title: '执行尝试已结算', state: 'failed' } },
+    ]);
+  });
+
   it('从持久事件恢复运行、阻塞与结果未知语义', () => {
     const { repository } = setupDatabase();
     const context = { type: 'run' as const, id: 'run-1' };

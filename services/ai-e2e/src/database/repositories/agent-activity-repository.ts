@@ -463,7 +463,7 @@ function projectControlEvent(
       base,
       sectionId,
       'agent',
-      mapSemanticStatusToActivityState(payload.lifecycle),
+      mapSemanticStatusToActivityState(payload.outcome ?? payload.lifecycle),
       '运行已结算'
     );
   }
@@ -486,7 +486,7 @@ function projectControlEvent(
       sectionId,
       'evidence',
       mapSemanticStatusToActivityState(payload.todoState ?? payload.result),
-      '执行尝试已结算'
+      payload.todoState === 'interrupted' ? '执行尝试已中断' : '执行尝试已结算'
     );
   }
   if (row.type === 'side_effect_policy.evaluated') {

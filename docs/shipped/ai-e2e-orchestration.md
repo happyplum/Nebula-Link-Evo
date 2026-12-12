@@ -20,6 +20,7 @@
 - [shipped] Authoring 租约一次性 token 丢失恢复：活动旧租约等待 `expiresAt + 1s`；失效后先持久化 `${原意图ID}:recovery:${旧lease.sequence}` 的 `authoring_browser_lease.create`，再以旧 lease ID 确认原意图。新意图保留原 context、authoring task、payload/endpoint，不携旧 secret；稳定 key 支持重启重放和连续恢复，派发仍重验取消与授权，避免重复 Agent/attempt 和活动控制权。
 - [shipped] 生产浏览器中心 UI 保持左侧上下文和 TODO、中间持续挂载浏览器、右侧检查器和常驻 Chat。模块切换不导航，显式定位才创建 navigation-only task。编排深链接带 `job` 时默认展示“候选变更”和审批，候选拒绝成功后显示“已拒绝”。Run 默认展示“证据”及待回答的运行决策。结果取自 `run.outcome`，已结束但失败的运行显示红色“运行结果：失败”。
 - [shipped] Run 证据面板按快照中的实际条目计数，显示失败 TODO 的当前尝试原因，按组列出任务、尝试次数、采集完整度和条目类型。失败操作展示已记录的步骤与错误码，不读取受限原件。
+- [shipped] Run 结算活动优先使用事件中的 `outcome`。当 `lifecycle=completed` 且 `outcome=failed` 时，新生成的结算活动显示失败。中断尝试标为“执行尝试已中断”，保留结果未知状态。已落库的历史活动保持原样。
 - [shipped] UI 基础组件收敛为 `ui/src/shared/ui/` flat 布局的 Button、Input、Card、Modal，Sonner Toaster 适配同为该目录文件，`components.json` 只作为生成配置保留。无调用的 18 个替代组件（含旧向导 Stepper）、Stepper 专属测试、Table/Tree/CodeEditor 与 3 项索引导出已删除，11 个 Radix 直接依赖与 class-variance-authority 已退出；产品组件、样式/token 与 Modal 动画依赖保持。
 - [shipped] additive migration 020 新增 Authoring/Run Agent 活动事件与独立外部 activity cursor；保留既有 semantic 数据库和历史记录，不复用控制面 `last_external_seq`，不执行破坏性迁移。
 - [shipped] `AgentActivityIngester` 通过 ai-chat Agent Task snapshot-first activity SSE 实时聚合多页面 Agent 活动并追加到本地单调活动序列；持久 activity-log 只在连接/重连 catch-up（包括 snapshot 握手后的补洞）时读取。authoring/run 生命周期、候选、审批、浏览器验证、激活、失败、依赖跳过和未知结果仍投影到各业务上下文，activity cursor 与 audit cursor 独立。结构化日志覆盖实际订阅起止/原因、catch-up 页数/读取数/游标/耗时、retry 阶段/分类/次数/延迟，以及 snapshot 收到后的连接成功；不记录事件载荷或原始错误文本。
